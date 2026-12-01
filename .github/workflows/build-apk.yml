@@ -630,6 +630,37 @@ jobs:
             private static final boolean KEEP_ALIVE_IN_BACKGROUND = true;
             private boolean inForeground = false;
 
+            // While a call is active and the screen is off / the app is in the background, Android hides the WebView and
+            // Chromium then silences the call audio after a short time. Keep telling the WebView it is running and visible.
+            // Set to false to turn this off.
+            private static final boolean KEEP_CALL_AUDIO_RUNNING = true;
+            private boolean callActive = false;
+            private final Handler bgHandler = new Handler(Looper.getMainLooper());
+            private final Runnable bgKeeper = new Runnable() {
+                @Override
+                public void run() {
+                    if (!KEEP_CALL_AUDIO_RUNNING || !callActive || inForeground) return;
+                    keepWebViewRunning();
+                    bgHandler.postDelayed(this, 3000);
+                }
+            };
+
+            private void keepWebViewRunning() {
+                try {
+                    WebView wv = bridge.getWebView();
+                    wv.onResume();
+                    wv.resumeTimers();
+                    wv.dispatchWindowVisibilityChanged(View.VISIBLE);
+                } catch (Throwable ignored) {
+                    // best-effort
+                }
+            }
+
+            private void startBgKeeper(long delayMs) {
+                bgHandler.removeCallbacks(bgKeeper);
+                if (KEEP_CALL_AUDIO_RUNNING && callActive && !inForeground) bgHandler.postDelayed(bgKeeper, delayMs);
+            }
+
             // CSS "zoom" on the Teams page made the layout compact, but it also breaks touch input inside embedded frames
             // (invitation bodies could not be tapped) and distorts video in portrait. false = no zoom, true = old compact look.
             private static final boolean COMPACT_ZOOM = false;
@@ -1191,6 +1222,8 @@ jobs:
                     JSONObject message = new JSONObject(data);
                     String type = message.optString("type");
                     if ("call".equals(type)) {
+                        callActive = message.optBoolean("active");
+                        startBgKeeper(0);
                         TeamsForegroundService.send(this, message.optBoolean("active")
                             ? TeamsForegroundService.ACTION_CALL_ON : TeamsForegroundService.ACTION_CALL_OFF);
                     } else if ("notify".equals(type) && !inForeground) {
@@ -1232,6 +1265,7 @@ jobs:
             public void onResume() {
                 super.onResume();
                 inForeground = true;
+                bgHandler.removeCallbacks(bgKeeper);
             }
 
             @Override
@@ -1239,6 +1273,7 @@ jobs:
                 super.onPause();
                 inForeground = false;
                 CookieManager.getInstance().flush();
+                if (callActive) keepWebViewRunning();
             }
 
             @Override
@@ -1262,6 +1297,10 @@ jobs:
             public void onStop() {
                 super.onStop();
                 persistSessionCookies();
+                if (callActive) {
+                    keepWebViewRunning();
+                    startBgKeeper(300);
+                }
             }
         }
         EOF

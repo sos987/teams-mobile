@@ -634,6 +634,9 @@ jobs:
         import android.webkit.WebView;
         import android.webkit.WebViewClient;
         import android.widget.Toast;
+        import android.widget.FrameLayout;
+        import android.view.ViewGroup;
+        import android.content.Context;
         import androidx.activity.OnBackPressedCallback;
         import androidx.core.app.ActivityCompat;
         import androidx.core.content.ContextCompat;
@@ -691,6 +694,40 @@ jobs:
                     wv.dispatchWindowVisibilityChanged(View.VISIBLE);
                 } catch (Throwable ignored) {
                     // best-effort
+                }
+            }
+
+            // Parent of the WebView. Android tells every view "window is gone" when the screen turns off or the app leaves the
+            // screen, and the WebView then hides its page, which silences the call audio. While a call is active we change
+            // that message to "window is visible" on its way to the WebView. After the call it goes back to normal.
+            private FrameLayout keepFrame = null;
+
+            private class KeepAliveFrame extends FrameLayout {
+                KeepAliveFrame(Context context) {
+                    super(context);
+                }
+
+                @Override
+                public void dispatchWindowVisibilityChanged(int visibility) {
+                    boolean keep = KEEP_CALL_AUDIO_RUNNING && callActive && visibility != View.VISIBLE;
+                    super.dispatchWindowVisibilityChanged(keep ? View.VISIBLE : visibility);
+                }
+            }
+
+            private void wrapWebViewForCalls() {
+                try {
+                    WebView wv = bridge.getWebView();
+                    ViewGroup parent = (ViewGroup) wv.getParent();
+                    if (parent == null || parent instanceof KeepAliveFrame) return;
+                    int index = parent.indexOfChild(wv);
+                    ViewGroup.LayoutParams lp = wv.getLayoutParams();
+                    parent.removeViewAt(index);
+                    KeepAliveFrame frame = new KeepAliveFrame(this);
+                    frame.addView(wv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                    parent.addView(frame, index, lp);
+                    keepFrame = frame;
+                } catch (Throwable ignored) {
+                    // calls then rely on the periodic keep-running calls only
                 }
             }
 
@@ -1073,6 +1110,8 @@ jobs:
                     return;
                 }
 
+                wrapWebViewForCalls();
+
                 // Android Back: close dialogs / go back in Teams instead of closing the app
                 getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
                     @Override
@@ -1260,7 +1299,11 @@ jobs:
                     JSONObject message = new JSONObject(data);
                     String type = message.optString("type");
                     if ("call".equals(type)) {
+                        boolean wasActive = callActive;
                         callActive = message.optBoolean("active");
+                        if (wasActive && !callActive && !inForeground && keepFrame != null) {
+                            keepFrame.dispatchWindowVisibilityChanged(View.GONE);
+                        }
                         startBgKeeper(0);
                         TeamsForegroundService.send(this, message.optBoolean("active")
                             ? TeamsForegroundService.ACTION_CALL_ON : TeamsForegroundService.ACTION_CALL_OFF);

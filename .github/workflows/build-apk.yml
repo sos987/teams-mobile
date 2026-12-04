@@ -345,6 +345,44 @@ jobs:
                 if (now - inactiveSince > 8000) { callActive = false; post({ type: 'call', active: false }); }
               }
             }, 2000);
+
+            // While a call is active and the app is really in the background: report the page as visible (so Teams does not
+            // pause the call) and restart remote audio that gets paused. Chromium pauses media when Android takes audio focus
+            // or hides the WebView, and normally only resumes it when the app is opened again. Set to false to turn off.
+            var KEEP_CALL_AUDIO = true;
+            if (KEEP_CALL_AUDIO) try {
+              var visDesc = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState');
+              var visGetter = visDesc && visDesc.get;
+              var realHidden = function () {
+                try { return visGetter ? visGetter.call(document) === 'hidden' : false; } catch (e) { return false; }
+              };
+              if (visGetter) {
+                Object.defineProperty(Document.prototype, 'visibilityState', {
+                  get: function () { return callActive ? 'visible' : visGetter.call(this); }, configurable: true
+                });
+                Object.defineProperty(Document.prototype, 'hidden', {
+                  get: function () { return callActive ? false : visGetter.call(this) === 'hidden'; }, configurable: true
+                });
+                document.addEventListener('visibilitychange', function (e) {
+                  if (callActive) e.stopImmediatePropagation();
+                }, true);
+              }
+              var resumeRemote = function () {
+                if (!callActive || !realHidden()) return;
+                var els = document.querySelectorAll('audio,video');
+                for (var i = 0; i < els.length; i++) {
+                  var el = els[i];
+                  if (el.srcObject && el.paused && !el.ended) {
+                    try { var pr = el.play(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) {}
+                  }
+                }
+              };
+              document.addEventListener('pause', function (e) {
+                var t = e.target;
+                if (callActive && t && t.srcObject) { setTimeout(resumeRemote, 0); setTimeout(resumeRemote, 500); }
+              }, true);
+              setInterval(resumeRemote, 1500);
+            } catch (e) {}
           }
         })();
         JSEOF

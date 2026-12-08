@@ -383,6 +383,60 @@ jobs:
               }, true);
               setInterval(resumeRemote, 1500);
             } catch (e) {}
+
+            // Diagnostic log lines for the app's "Share log" (heartbeat + media events). Set to false to turn off.
+            var DIAG_LOG = true;
+            if (DIAG_LOG) try {
+              var dlog = function (m) { post({ type: 'log', msg: String(m) }); };
+              var realState = function () {
+                try { return (typeof visGetter !== 'undefined' && visGetter) ? visGetter.call(document) : document.visibilityState; } catch (e) { return '?'; }
+              };
+              var describeEl = function (el) {
+                var tr = '';
+                try {
+                  if (el.srcObject && el.srcObject.getTracks) {
+                    tr = el.srcObject.getTracks().map(function (t) { return t.kind[0] + ':' + t.readyState + (t.muted ? ':MUTED' : '') + (t.enabled ? '' : ':off'); }).join(',');
+                  }
+                } catch (e) {}
+                return el.tagName.toLowerCase() + '(paused=' + el.paused + ' ready=' + el.readyState + ' muted=' + el.muted +
+                  ' vol=' + el.volume + ' tracks=' + tr + ')';
+              };
+              ['pause', 'play', 'playing', 'waiting', 'stalled', 'suspend', 'emptied', 'ended', 'error', 'volumechange'].forEach(function (name) {
+                document.addEventListener(name, function (e) {
+                  var el = e.target;
+                  if (el && el.tagName && (el.tagName === 'AUDIO' || el.tagName === 'VIDEO') && el.srcObject) {
+                    dlog('media ' + name + ' ' + describeEl(el) + ' callActive=' + callActive + ' real=' + realState());
+                  }
+                }, true);
+              });
+              var watchedTracks = (typeof WeakSet === 'function') ? new WeakSet() : null;
+              var watchTracks = function () {
+                if (!watchedTracks) return;
+                var els = document.querySelectorAll('audio,video');
+                for (var i = 0; i < els.length; i++) {
+                  var src = els[i].srcObject;
+                  if (!src || !src.getTracks) continue;
+                  src.getTracks().forEach(function (t) {
+                    if (watchedTracks.has(t)) return;
+                    watchedTracks.add(t);
+                    ['mute', 'unmute', 'ended'].forEach(function (n) {
+                      t.addEventListener(n, function () { dlog('track ' + n + ' ' + t.kind + ' real=' + realState()); });
+                    });
+                  });
+                }
+              };
+              var hbCount = 0;
+              setInterval(function () {
+                hbCount++;
+                if (!callActive && (hbCount % 15)) return; // outside calls: every 30 s
+                watchTracks();
+                var els = document.querySelectorAll('audio,video');
+                var parts = [];
+                for (var i = 0; i < els.length; i++) { if (els[i].srcObject) parts.push(describeEl(els[i])); }
+                dlog('hb call=' + callActive + ' real=' + realState() + ' online=' + navigator.onLine + ' media=[' + parts.join(' ') + ']');
+              }, 2000);
+              dlog('page diagnostics started');
+            } catch (e) {}
           }
         })();
         JSEOF
@@ -424,6 +478,7 @@ jobs:
             static final String ACTION_CALL_ON = "com.custom.teamsdesktop.action.CALL_ON";
             static final String ACTION_CALL_OFF = "com.custom.teamsdesktop.action.CALL_OFF";
             static final String ACTION_QUIT = "com.custom.teamsdesktop.action.QUIT";
+            static final String ACTION_SHARE_LOG = "com.custom.teamsdesktop.action.SHARE_LOG";
 
             private static final String CHANNEL_BACKGROUND = "teams_background";
             private static final String CHANNEL_MESSAGES = "teams_messages";
@@ -554,6 +609,12 @@ jobs:
                 return startAs(notification, baseType);
             }
 
+            private PendingIntent shareLogIntent() {
+                Intent i = new Intent(this, MainActivity.class).setAction(ACTION_SHARE_LOG)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                return PendingIntent.getActivity(this, 2, i, immutableFlag() | PendingIntent.FLAG_UPDATE_CURRENT);
+            }
+
             private Notification buildNotification() {
                 ensureChannel(this, CHANNEL_BACKGROUND, "Background connection", NotificationManager.IMPORTANCE_LOW);
                 PendingIntent open = PendingIntent.getActivity(this, 0, openIntent(this),
@@ -568,6 +629,7 @@ jobs:
                     .setContentText(inCall ? "Tap to return to the call" : "Keeping your session alive for messages and calls")
                     .setContentIntent(open)
                     .addAction(0, "Quit", quit)
+                    .addAction(0, MainActivity.DIAG_LOG ? "Share log" : "Open", shareLogIntent())
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
                     .setCategory(inCall ? NotificationCompat.CATEGORY_CALL : NotificationCompat.CATEGORY_SERVICE)
@@ -675,6 +737,135 @@ jobs:
             // Chromium then silences the call audio after a short time. Keep telling the WebView it is running and visible.
             // Set to false to turn this off.
             private static final boolean KEEP_CALL_AUDIO_RUNNING = true;
+
+            // ---- Diagnostic log (for finding out why call audio drops) --------------------------------------------------
+            // Records app / audio / screen events in memory while you use the app. Tap "Share log" in the app's notification
+            // (or call the share chooser from there) and send the text to the developer. Set DIAG_LOG to false to remove it.
+            static final boolean DIAG_LOG = true;
+            private static final java.util.ArrayDeque<String> DIAG = new java.util.ArrayDeque<>();
+
+            static void diag(String line) {
+                if (!DIAG_LOG) return;
+                String stamp = new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(new java.util.Date());
+                synchronized (DIAG) {
+                    DIAG.addLast(stamp + " " + line);
+                    while (DIAG.size() > 1200) DIAG.removeFirst();
+                }
+            }
+
+            private void shareLog() {
+                try {
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("Teams app diagnostic log, Android ").append(Build.VERSION.RELEASE).append(" (SDK ")
+                        .append(Build.VERSION.SDK_INT).append("), ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n');
+                    synchronized (DIAG) {
+                        for (String line : DIAG) sb.append(line).append('\n');
+                    }
+                    String text = sb.toString();
+                    if (text.length() > 180000) text = text.substring(text.length() - 180000);
+                    Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(Intent.EXTRA_SUBJECT, "Teams app diagnostic log")
+                        .putExtra(Intent.EXTRA_TEXT, text);
+                    startActivity(Intent.createChooser(send, "Share log").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                } catch (Throwable t) {
+                    Toast.makeText(this, "Could not share the log", Toast.LENGTH_SHORT).show();
+                }
+            }
+
+            private final Runnable diagTick = new Runnable() {
+                @Override
+                public void run() {
+                    if (!DIAG_LOG || !callActive) return;
+                    try {
+                        snapshotAudio();
+                    } catch (Throwable t) {
+                        diag("snapshot failed: " + t);
+                    }
+                    bgHandler.postDelayed(this, 2000);
+                }
+            };
+
+            private void snapshotAudio() {
+                android.media.AudioManager am = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                android.os.PowerManager pm = (android.os.PowerManager) getSystemService(Context.POWER_SERVICE);
+                android.app.ActivityManager.RunningAppProcessInfo info = new android.app.ActivityManager.RunningAppProcessInfo();
+                android.app.ActivityManager.getMyMemoryState(info);
+                StringBuilder sb = new StringBuilder("snap audioMode=").append(am.getMode())
+                    .append(" micMute=").append(am.isMicrophoneMute())
+                    .append(" musicActive=").append(am.isMusicActive())
+                    .append(" volVoice=").append(am.getStreamVolume(android.media.AudioManager.STREAM_VOICE_CALL))
+                    .append(" volMusic=").append(am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC))
+                    .append(" interactive=").append(pm.isInteractive())
+                    .append(" doze=").append(Build.VERSION.SDK_INT >= 23 && pm.isDeviceIdleMode())
+                    .append(" importance=").append(info.importance)
+                    .append(" appVisible=").append(inForeground);
+                if (Build.VERSION.SDK_INT >= 26) {
+                    List<android.media.AudioPlaybackConfiguration> pb = am.getActivePlaybackConfigurations();
+                    sb.append(" playbackStreams=").append(pb.size());
+                    for (android.media.AudioPlaybackConfiguration c : pb) {
+                        sb.append(" [usage=").append(c.getAudioAttributes().getUsage())
+                          .append(" type=").append(c.getAudioAttributes().getContentType()).append(']');
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= 24) {
+                    List<android.media.AudioRecordingConfiguration> rc = am.getActiveRecordingConfigurations();
+                    sb.append(" recordStreams=").append(rc.size());
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        for (android.media.AudioRecordingConfiguration c : rc) sb.append(" silenced=").append(c.isClientSilenced());
+                    }
+                }
+                diag(sb.toString());
+            }
+
+            private void installDiagCallbacks() {
+                if (!DIAG_LOG) return;
+                try {
+                    android.content.BroadcastReceiver screen = new android.content.BroadcastReceiver() {
+                        @Override
+                        public void onReceive(Context context, Intent intent) {
+                            diag("SCREEN " + intent.getAction());
+                        }
+                    };
+                    android.content.IntentFilter f = new android.content.IntentFilter();
+                    f.addAction(Intent.ACTION_SCREEN_OFF);
+                    f.addAction(Intent.ACTION_SCREEN_ON);
+                    f.addAction(Intent.ACTION_USER_PRESENT);
+                    androidx.core.content.ContextCompat.registerReceiver(this, screen, f, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
+                } catch (Throwable t) {
+                    diag("screen receiver failed: " + t);
+                }
+                try {
+                    android.media.AudioManager am = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                    if (Build.VERSION.SDK_INT >= 26) {
+                        am.registerAudioPlaybackCallback(new android.media.AudioManager.AudioPlaybackCallback() {
+                            @Override
+                            public void onPlaybackConfigChanged(List<android.media.AudioPlaybackConfiguration> configs) {
+                                diag("playbackStreams changed: " + configs.size());
+                            }
+                        }, null);
+                    }
+                    if (Build.VERSION.SDK_INT >= 24) {
+                        am.registerAudioRecordingCallback(new android.media.AudioManager.AudioRecordingCallback() {
+                            @Override
+                            public void onRecordingConfigChanged(List<android.media.AudioRecordingConfiguration> configs) {
+                                StringBuilder sb = new StringBuilder("recordStreams changed: ").append(configs.size());
+                                if (Build.VERSION.SDK_INT >= 29) {
+                                    for (android.media.AudioRecordingConfiguration c : configs) sb.append(" silenced=").append(c.isClientSilenced());
+                                }
+                                diag(sb.toString());
+                            }
+                        }, null);
+                    }
+                } catch (Throwable t) {
+                    diag("audio callbacks failed: " + t);
+                }
+            }
+
+            @Override
+            public void onTrimMemory(int level) {
+                super.onTrimMemory(level);
+                diag("onTrimMemory level=" + level);
+            }
             private boolean callActive = false;
             private final Handler bgHandler = new Handler(Looper.getMainLooper());
             private final Runnable bgKeeper = new Runnable() {
@@ -1111,6 +1302,16 @@ jobs:
                 }
 
                 wrapWebViewForCalls();
+                installDiagCallbacks();
+                diag("onCreate");
+                if (getIntent() != null && TeamsForegroundService.ACTION_SHARE_LOG.equals(getIntent().getAction())) {
+                    bgHandler.postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            shareLog();
+                        }
+                    }, 1000);
+                }
 
                 // Android Back: close dialogs / go back in Teams instead of closing the app
                 getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -1305,8 +1506,13 @@ jobs:
                             keepFrame.dispatchWindowVisibilityChanged(View.GONE);
                         }
                         startBgKeeper(0);
+                        diag("CALL active=" + callActive + " appVisible=" + inForeground);
+                        bgHandler.removeCallbacks(diagTick);
+                        if (DIAG_LOG && callActive) bgHandler.post(diagTick);
                         TeamsForegroundService.send(this, message.optBoolean("active")
                             ? TeamsForegroundService.ACTION_CALL_ON : TeamsForegroundService.ACTION_CALL_OFF);
+                    } else if ("log".equals(type)) {
+                        diag("page: " + message.optString("msg"));
                     } else if ("notify".equals(type) && !inForeground) {
                         TeamsForegroundService.showMessage(this, message.optString("title"), message.optString("body"), message.optString("tag"));
                     }
@@ -1346,6 +1552,7 @@ jobs:
             public void onResume() {
                 super.onResume();
                 inForeground = true;
+                diag("onResume");
                 bgHandler.removeCallbacks(bgKeeper);
             }
 
@@ -1353,6 +1560,7 @@ jobs:
             public void onPause() {
                 super.onPause();
                 inForeground = false;
+                diag("onPause");
                 CookieManager.getInstance().flush();
                 if (callActive) keepWebViewRunning();
             }
@@ -1363,6 +1571,8 @@ jobs:
                 if (intent != null && TeamsForegroundService.ACTION_QUIT.equals(intent.getAction())) {
                     stopService(new Intent(this, TeamsForegroundService.class));
                     finishAndRemoveTask();
+                } else if (intent != null && TeamsForegroundService.ACTION_SHARE_LOG.equals(intent.getAction())) {
+                    shareLog();
                 }
             }
 
@@ -1377,6 +1587,7 @@ jobs:
             @Override
             public void onStop() {
                 super.onStop();
+                diag("onStop");
                 persistSessionCookies();
                 if (callActive) {
                     keepWebViewRunning();

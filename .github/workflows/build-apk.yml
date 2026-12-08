@@ -341,49 +341,35 @@ jobs:
             });
           } catch (e) {}
 
-          // Teams plays the remote call audio through a hidden, muted <audio> element (a Chrome workaround), and a muted element
-          // produces an all-zero audio track, which triggers the same 60 s mute. Its sound is sent through a silent
-          // (gain 0) Web Audio path instead, so the element's own track disappears and the contexts above carry the tone.
-          // If that is not possible for an element, it is restarted every 40 s while the app is in the background.
+          // Teams plays the remote call audio through a hidden, muted <audio> element (a Chrome workaround). Its own audio
+          // track is always silent, and after 60 s in the background the phone mutes the whole app because of that.
+          // A restarted element gets a fresh track, so while the app is in the background every hidden remote-audio element
+          // is paused and played again every 30 s (window.__teamsBg is set by the Android app).
           if (KEEP_AUDIO_NONZERO) try {
-            var restartEls = [];
-            var rerouteEl = function (el) {
-              if (el.__teamsRerouted) return;
-              el.__teamsRerouted = true;
-              try {
-                var AC = window.AudioContext || window.webkitAudioContext;
-                var rc = new AC();
-                var src = rc.createMediaElementSource(el);
-                var rg = rc.createGain();
-                rg.gain.value = 0;
-                src.connect(rg);
-                rg.connect(rc.destination);
-                post({ type: 'log', msg: 'remote audio element rerouted' });
-              } catch (e) {
-                restartEls.push(el);
-                post({ type: 'log', msg: 'reroute failed, will restart element: ' + e });
-              }
-            };
+            var hiddenAudioEls = [];
             var play0 = HTMLMediaElement.prototype.play;
             HTMLMediaElement.prototype.play = function () {
               try {
                 var st = this.srcObject;
                 if (st && typeof MediaStream !== 'undefined' && st instanceof MediaStream
-                    && st.getAudioTracks().length && !this.isConnected) rerouteEl(this);
+                    && st.getAudioTracks().length && !this.isConnected && hiddenAudioEls.indexOf(this) < 0) {
+                  hiddenAudioEls.push(this);
+                }
               } catch (e) {}
               return play0.apply(this, arguments);
             };
             setInterval(function () {
-              if (!restartEls.length || document.hasFocus()) return;
-              restartEls.forEach(function (el) {
+              if (!window.__teamsBg) return;
+              hiddenAudioEls.forEach(function (el) {
                 try {
-                  if (el.paused) return;
+                  if (el.paused || el.ended) return;
                   el.pause();
-                  play0.call(el).catch(function () {});
-                  post({ type: 'log', msg: 'element restarted' });
+                  var pr = play0.call(el);
+                  if (pr && pr.catch) pr.catch(function () {});
+                  post({ type: 'log', msg: 'remote audio element restarted' });
                 } catch (e) {}
               });
-            }, 40000);
+            }, 30000);
           } catch (e) {}
 
           // Calls: tell the Android app when a call is active (microphone/camera captured, or remote media playing), so it
@@ -1916,10 +1902,21 @@ jobs:
                 }
             }
 
+            // Tells the page whether the app is in the background (used to keep the call audio from being muted)
+            private void setPageBackground(boolean background) {
+                try {
+                    android.webkit.WebView w = getBridge() != null ? getBridge().getWebView() : null;
+                    if (w != null) w.evaluateJavascript("window.__teamsBg=" + background, null);
+                } catch (Throwable t) {
+                    diag("setPageBackground failed: " + t);
+                }
+            }
+
             @Override
             public void onResume() {
                 super.onResume();
                 inForeground = true;
+                setPageBackground(false);
                 diag("onResume");
                 bgHandler.removeCallbacks(bgKeeper);
             }
@@ -1928,6 +1925,7 @@ jobs:
             public void onPause() {
                 super.onPause();
                 inForeground = false;
+                setPageBackground(true);
                 diag("onPause");
                 CookieManager.getInstance().flush();
                 if (callActive) keepWebViewRunning();

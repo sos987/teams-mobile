@@ -55,10 +55,10 @@ jobs:
         # Runtime permissions: Capacitor's WebChromeClient asks for CAMERA / RECORD_AUDIO when Teams calls getUserMedia().
         # BLUETOOTH_CONNECT routes call audio to BT headsets (Android 12+), POST_NOTIFICATIONS shows notifications (Android 13+).
         # The FOREGROUND_SERVICE* permissions and WAKE_LOCK are for keeping calls and the session alive in the background.
-        sed -i 's#</manifest>#    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />\n    <uses-feature android:name="android.hardware.microphone" android:required="false" />\n</manifest>#' "$MANIFEST"
+        sed -i 's#</manifest>#    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />\n    <uses-feature android:name="android.hardware.microphone" android:required="false" />\n</manifest>#' "$MANIFEST"
 
         # Foreground service that keeps the session / calls alive
-        sed -i 's#</application>#        <service android:name=".TeamsForegroundService" android:exported="false" android:foregroundServiceType="dataSync|microphone|camera|specialUse">\n            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps the Teams web session alive in the background for messages and calls" />\n        </service>\n    </application>#' "$MANIFEST"
+        sed -i 's#</application>#        <service android:name=".TeamsForegroundService" android:exported="false" android:foregroundServiceType="dataSync|mediaPlayback|microphone|camera|specialUse">\n            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps the Teams web session alive in the background for messages and calls" />\n        </service>\n    </application>#' "$MANIFEST"
 
         echo "---- Resulting manifest ----"
         cat "$MANIFEST"
@@ -425,6 +425,78 @@ jobs:
                   });
                 }
               };
+              // Peer connections: connection state and audio statistics (are packets still arriving / is the audio device pulling?)
+              var pcs = [];
+              try {
+                var PC0 = window.RTCPeerConnection;
+                if (PC0 && typeof Proxy === 'function' && typeof Reflect === 'object') {
+                  window.RTCPeerConnection = new Proxy(PC0, {
+                    construct: function (target, args, newTarget) {
+                      var pc = Reflect.construct(target, args, newTarget);
+                      pcs.push(pc);
+                      dlog('pc created #' + pcs.length);
+                      pc.addEventListener('connectionstatechange', function () { dlog('pc connectionState=' + pc.connectionState + ' real=' + realState()); });
+                      pc.addEventListener('iceconnectionstatechange', function () { dlog('pc iceState=' + pc.iceConnectionState + ' real=' + realState()); });
+                      return pc;
+                    }
+                  });
+                }
+              } catch (e) {}
+              var statsLine = function (idx, pc) {
+                if (pc.connectionState === 'closed') return;
+                pc.getStats().then(function (rep) {
+                  var out = [];
+                  rep.forEach(function (r) {
+                    if (r.type === 'inbound-rtp' && r.kind === 'audio') {
+                      out.push('in-audio pk=' + r.packetsReceived + ' lost=' + r.packetsLost + ' lvl=' + (r.audioLevel != null ? Number(r.audioLevel).toFixed(3) : '-') +
+                        ' conc=' + r.concealedSamples + ' samples=' + r.totalSamplesReceived);
+                    } else if (r.type === 'media-playout') {
+                      out.push('playout n=' + r.totalSamplesCount + ' dur=' + (r.totalSamplesDuration != null ? Number(r.totalSamplesDuration).toFixed(1) : '-') +
+                        ' synth=' + (r.synthesizedSamplesDuration != null ? Number(r.synthesizedSamplesDuration).toFixed(1) : '-'));
+                    } else if (r.type === 'outbound-rtp' && r.kind === 'audio') {
+                      out.push('out-audio pk=' + r.packetsSent);
+                    }
+                  });
+                  if (out.length) dlog('pc#' + idx + ' ' + out.join(' | '));
+                }).catch(function () {});
+              };
+
+              // Media elements that are not in the page (new Audio()) and audio contexts
+              var seenEls = [];
+              try {
+                var origPlay = HTMLMediaElement.prototype.play;
+                HTMLMediaElement.prototype.play = function () {
+                  try {
+                    if (this.srcObject && seenEls.indexOf(this) < 0) {
+                      var self = this;
+                      seenEls.push(self);
+                      dlog('play() on ' + describeEl(self) + ' inDom=' + document.contains(self));
+                      ['pause', 'playing', 'waiting', 'stalled', 'suspend', 'emptied', 'ended', 'error', 'volumechange'].forEach(function (n) {
+                        self.addEventListener(n, function () { dlog('el ' + n + ' ' + describeEl(self) + ' inDom=' + document.contains(self) + ' real=' + realState()); });
+                      });
+                    }
+                  } catch (e) {}
+                  return origPlay.apply(this, arguments);
+                };
+              } catch (e) {}
+              var ctxs = [];
+              try {
+                ['AudioContext', 'webkitAudioContext'].forEach(function (name) {
+                  var AC0 = window[name];
+                  if (AC0 && typeof Proxy === 'function' && typeof Reflect === 'object') {
+                    window[name] = new Proxy(AC0, {
+                      construct: function (target, args, newTarget) {
+                        var c = Reflect.construct(target, args, newTarget);
+                        ctxs.push(c);
+                        dlog('AudioContext created state=' + c.state);
+                        c.addEventListener('statechange', function () { dlog('AudioContext state=' + c.state + ' real=' + realState()); });
+                        return c;
+                      }
+                    });
+                  }
+                });
+              } catch (e) {}
+
               var hbCount = 0;
               setInterval(function () {
                 hbCount++;
@@ -433,7 +505,13 @@ jobs:
                 var els = document.querySelectorAll('audio,video');
                 var parts = [];
                 for (var i = 0; i < els.length; i++) { if (els[i].srcObject) parts.push(describeEl(els[i])); }
-                dlog('hb call=' + callActive + ' real=' + realState() + ' online=' + navigator.onLine + ' media=[' + parts.join(' ') + ']');
+                var extra = [];
+                for (var k = 0; k < seenEls.length; k++) { if (seenEls[k].srcObject) extra.push(describeEl(seenEls[k]) + (document.contains(seenEls[k]) ? '' : ' detached')); }
+                var cs = ctxs.map(function (c) { return c.state; }).join(',');
+                dlog('hb call=' + callActive + ' real=' + realState() + ' online=' + navigator.onLine + ' media=[' + parts.join(' ') + '] els=[' + extra.join(' ') + '] ctx=[' + cs + ']');
+                if (callActive) {
+                  for (var q = Math.max(0, pcs.length - 3); q < pcs.length; q++) statsLine(q + 1, pcs[q]);
+                }
               }, 2000);
               dlog('page diagnostics started');
             } catch (e) {}
@@ -578,6 +656,9 @@ jobs:
                 return ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED;
             }
 
+            // Also add the mediaPlayback type to the foreground service during calls. Set to false to go back to before.
+            static final boolean CALL_FGS_MEDIA_PLAYBACK = true;
+
             private boolean startAs(Notification notification, int type) {
                 try {
                     if (Build.VERSION.SDK_INT >= 29) {
@@ -585,8 +666,10 @@ jobs:
                     } else {
                         startForeground(NOTIFICATION_ID, notification);
                     }
+                    MainActivity.diag("FGS started, type mask=" + type + " inCall=" + inCall);
                     return true;
                 } catch (RuntimeException e) {
+                    MainActivity.diag("FGS start FAILED, type mask=" + type + ": " + e);
                     return false;
                 }
             }
@@ -603,6 +686,11 @@ jobs:
                     int callType = baseType;
                     if (has(Manifest.permission.RECORD_AUDIO)) callType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE;
                     if (has(Manifest.permission.CAMERA)) callType |= ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA;
+                    // Call audio is playback: Android 17 restricts background audio unless the service is a proper one
+                    if (CALL_FGS_MEDIA_PLAYBACK) {
+                        int withMedia = callType | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+                        if (startAs(notification, withMedia)) return true;
+                    }
                     if (startAs(notification, callType)) return true;
                     // Android only allows these types while the app is visible; fall back to the plain background type
                 }

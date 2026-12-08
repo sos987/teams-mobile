@@ -341,6 +341,51 @@ jobs:
             });
           } catch (e) {}
 
+          // Teams plays the remote call audio through a hidden, muted <audio> element (a Chrome workaround), and a muted element
+          // produces an all-zero audio track, which triggers the same 60 s mute. Its sound is sent through a silent
+          // (gain 0) Web Audio path instead, so the element's own track disappears and the contexts above carry the tone.
+          // If that is not possible for an element, it is restarted every 40 s while the app is in the background.
+          if (KEEP_AUDIO_NONZERO) try {
+            var restartEls = [];
+            var rerouteEl = function (el) {
+              if (el.__teamsRerouted) return;
+              el.__teamsRerouted = true;
+              try {
+                var AC = window.AudioContext || window.webkitAudioContext;
+                var rc = new AC();
+                var src = rc.createMediaElementSource(el);
+                var rg = rc.createGain();
+                rg.gain.value = 0;
+                src.connect(rg);
+                rg.connect(rc.destination);
+                post({ type: 'log', msg: 'remote audio element rerouted' });
+              } catch (e) {
+                restartEls.push(el);
+                post({ type: 'log', msg: 'reroute failed, will restart element: ' + e });
+              }
+            };
+            var play0 = HTMLMediaElement.prototype.play;
+            HTMLMediaElement.prototype.play = function () {
+              try {
+                var st = this.srcObject;
+                if (st && typeof MediaStream !== 'undefined' && st instanceof MediaStream
+                    && st.getAudioTracks().length && !this.isConnected) rerouteEl(this);
+              } catch (e) {}
+              return play0.apply(this, arguments);
+            };
+            setInterval(function () {
+              if (!restartEls.length || document.hasFocus()) return;
+              restartEls.forEach(function (el) {
+                try {
+                  if (el.paused) return;
+                  el.pause();
+                  play0.call(el).catch(function () {});
+                  post({ type: 'log', msg: 'element restarted' });
+                } catch (e) {}
+              });
+            }, 40000);
+          } catch (e) {}
+
           // Calls: tell the Android app when a call is active (microphone/camera captured, or remote media playing), so it
           // can keep the call alive in the background (foreground service). Going inactive is reported after 8 s of silence.
           if (IS_TOP) {

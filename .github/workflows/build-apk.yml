@@ -55,10 +55,10 @@ jobs:
         # Runtime permissions: Capacitor's WebChromeClient asks for CAMERA / RECORD_AUDIO when Teams calls getUserMedia().
         # BLUETOOTH_CONNECT routes call audio to BT headsets (Android 12+), POST_NOTIFICATIONS shows notifications (Android 13+).
         # The FOREGROUND_SERVICE* permissions and WAKE_LOCK are for keeping calls and the session alive in the background.
-        sed -i 's#</manifest>#    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />\n    <uses-feature android:name="android.hardware.microphone" android:required="false" />\n</manifest>#' "$MANIFEST"
+        sed -i 's#</manifest>#    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />\n    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />\n    <uses-feature android:name="android.hardware.microphone" android:required="false" />\n</manifest>#' "$MANIFEST"
 
         # Foreground service that keeps the session / calls alive
-        sed -i 's#</application>#        <service android:name=".TeamsForegroundService" android:exported="false" android:foregroundServiceType="dataSync|mediaPlayback|microphone|camera|specialUse">\n            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps the Teams web session alive in the background for messages and calls" />\n        </service>\n    </application>#' "$MANIFEST"
+        sed -i 's#</application>#        <service android:name=".TeamsForegroundService" android:exported="false" android:foregroundServiceType="dataSync|mediaPlayback|phoneCall|microphone|camera|specialUse">\n            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps the Teams web session alive in the background for messages and calls" />\n        </service>\n    </application>#' "$MANIFEST"
 
         echo "---- Resulting manifest ----"
         cat "$MANIFEST"
@@ -658,6 +658,8 @@ jobs:
 
             // Also add the mediaPlayback type to the foreground service during calls. Set to false to go back to before.
             static final boolean CALL_FGS_MEDIA_PLAYBACK = true;
+            // Also try the phoneCall type first (falls back by itself if Android refuses it). Set to false to skip it.
+            static final boolean CALL_FGS_PHONE_CALL = true;
 
             private boolean startAs(Notification notification, int type) {
                 try {
@@ -689,6 +691,9 @@ jobs:
                     // Call audio is playback: Android 17 restricts background audio unless the service is a proper one
                     if (CALL_FGS_MEDIA_PLAYBACK) {
                         int withMedia = callType | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+                        // phoneCall marks the service as an ongoing call (the strongest background-audio status Android has)
+                        if (CALL_FGS_PHONE_CALL && Build.VERSION.SDK_INT >= 29
+                            && startAs(notification, withMedia | ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL)) return true;
                         if (startAs(notification, withMedia)) return true;
                     }
                     if (startAs(notification, callType)) return true;
@@ -873,6 +878,14 @@ jobs:
                 }
             };
 
+            private static String reflectValue(Object target, String method) {
+                try {
+                    return String.valueOf(target.getClass().getMethod(method).invoke(target));
+                } catch (Throwable t) {
+                    return "n/a";
+                }
+            }
+
             private void snapshotAudio() {
                 android.media.AudioManager am = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
                 android.os.PowerManager pm = (android.os.PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -892,7 +905,9 @@ jobs:
                     sb.append(" playbackStreams=").append(pb.size());
                     for (android.media.AudioPlaybackConfiguration c : pb) {
                         sb.append(" [usage=").append(c.getAudioAttributes().getUsage())
-                          .append(" type=").append(c.getAudioAttributes().getContentType()).append(']');
+                          .append(" type=").append(c.getAudioAttributes().getContentType())
+                          .append(" state=").append(reflectValue(c, "getPlayerState"))
+                          .append(" active=").append(reflectValue(c, "isActive")).append(']');
                     }
                 }
                 if (Build.VERSION.SDK_INT >= 24) {

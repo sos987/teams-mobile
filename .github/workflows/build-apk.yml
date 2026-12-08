@@ -315,6 +315,32 @@ jobs:
             watchTitle();
           }
 
+          // Xiaomi's audio layer mutes the whole app when one of its audio tracks has carried only silence for 60 s while the
+          // app is in the background. Teams keeps several silent AudioContexts open, so every context gets an inaudible tone
+          // (about -54 dB, 20 Hz, below what a phone speaker can reproduce) to keep its track from being "all zeros".
+          var KEEP_AUDIO_NONZERO = true;
+          if (KEEP_AUDIO_NONZERO) try {
+            ['AudioContext', 'webkitAudioContext'].forEach(function (name) {
+              var AC0 = window[name];
+              if (!AC0 || typeof Proxy !== 'function' || typeof Reflect !== 'object') return;
+              window[name] = new Proxy(AC0, {
+                construct: function (target, args, newTarget) {
+                  var c = Reflect.construct(target, args, newTarget);
+                  try {
+                    var osc = c.createOscillator();
+                    var gain = c.createGain();
+                    osc.frequency.value = 20;
+                    gain.gain.value = 0.002;
+                    osc.connect(gain);
+                    gain.connect(c.destination);
+                    osc.start();
+                  } catch (e) {}
+                  return c;
+                }
+              });
+            });
+          } catch (e) {}
+
           // Calls: tell the Android app when a call is active (microphone/camera captured, or remote media playing), so it
           // can keep the call alive in the background (foreground service). Going inactive is reported after 8 s of silence.
           if (IS_TOP) {
@@ -975,8 +1001,8 @@ jobs:
             // Chromium then silences the call audio after a short time. Keep telling the WebView it is running and visible.
             // Set to false to turn this off.
             private static final boolean KEEP_CALL_AUDIO_RUNNING = true;
-            // Registers a call with Android's call system while a Teams call is active (see TeamsConnectionService). false = off
-            private static final boolean CALL_USE_TELECOM = true;
+            // Registers a call with Android's call system while a Teams call is active (see TeamsConnectionService). Off: it moved the sound to the earpiece and did not help
+            private static final boolean CALL_USE_TELECOM = false;
 
             // ---- Diagnostic log (for finding out why call audio drops) --------------------------------------------------
             // Records app / audio / screen events in memory while you use the app. Tap "Share log" in the app's notification

@@ -379,6 +379,54 @@ jobs:
             };
           } catch (e) {}
 
+          // Teams has its own speaker/earpiece picker, which does nothing inside a WebView. Its choice is passed on to the Android
+          // app, which switches the real sound route. Everything Teams asks for here is also written to the log.
+          try {
+            var outLabels = {};
+            var md = navigator.mediaDevices;
+            if (md && typeof md.enumerateDevices === 'function') {
+              var enum0 = md.enumerateDevices.bind(md);
+              md.enumerateDevices = function () {
+                return enum0().then(function (list) {
+                  try {
+                    var desc = [];
+                    list.forEach(function (d) {
+                      if (d.kind === 'audiooutput') {
+                        outLabels[d.deviceId] = d.label || '';
+                        desc.push((d.deviceId || '').slice(0, 12) + '=' + d.label);
+                      }
+                    });
+                    post({ type: 'log', msg: 'audio outputs offered: ' + desc.join(' | ') });
+                  } catch (e) {}
+                  return list;
+                });
+              };
+            }
+            var onSink = function (id) {
+              try {
+                var label = outLabels[id] || '';
+                post({ type: 'log', msg: 'setSinkId id=' + String(id).slice(0, 12) + ' label=' + label });
+                var text = (label + ' ' + id).toLowerCase();
+                var ear = null;
+                if (/speaker/.test(text)) ear = false;
+                else if (/earpiece|handset|receiver|\bear\b/.test(text)) ear = true;
+                else if (/default|^\s*$/.test(text)) ear = false;
+                if (ear !== null) {
+                  post({ type: 'route', earpiece: ear });
+                  if (typeof window.__teamsRouteUi === 'function') window.__teamsRouteUi(ear);
+                }
+              } catch (e) {}
+            };
+            [HTMLMediaElement.prototype, window.AudioContext && window.AudioContext.prototype].forEach(function (proto) {
+              if (!proto || typeof proto.setSinkId !== 'function') return;
+              var sink0 = proto.setSinkId;
+              proto.setSinkId = function (id) {
+                onSink(id && id.sinkId !== undefined ? id.sinkId : id);
+                return sink0.apply(this, arguments);
+              };
+            });
+          } catch (e) {}
+
           // Calls: tell the Android app when a call is active (microphone/camera captured, or remote media playing), so it
           // can keep the call alive in the background (foreground service). Going inactive is reported after 8 s of silence.
           if (IS_TOP) {
@@ -398,16 +446,52 @@ jobs:
               return false;
             };
 
+            // Small round button, shown only during a call, that switches the call sound between loudspeaker and earpiece
+            var routeBtn = null;
+            var routeEarpiece = false;
+            window.__teamsRouteUi = function (ear) {
+              routeEarpiece = !!ear;
+              if (routeBtn) routeBtn.textContent = routeEarpiece ? '\uD83D\uDCDE' : '\uD83D\uDD0A';
+            };
+            var showRouteBtn = function (show) {
+              try {
+                if (!routeBtn) {
+                  if (!show || !document.documentElement) return;
+                  routeBtn = document.createElement('div');
+                  routeBtn.id = 'teams-route-btn';
+                  routeBtn.style.cssText = 'position:fixed;left:10px;bottom:120px;width:46px;height:46px;border-radius:23px;'
+                    + 'background:rgba(40,40,40,0.82);color:#fff;font-size:22px;line-height:46px;text-align:center;'
+                    + 'z-index:2147483647;box-shadow:0 1px 6px rgba(0,0,0,0.5);user-select:none;-webkit-user-select:none;';
+                  routeBtn.addEventListener('click', function (e) {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    routeEarpiece = !routeEarpiece;
+                    routeBtn.textContent = routeEarpiece ? '\uD83D\uDCDE' : '\uD83D\uDD0A';
+                    post({ type: 'route', earpiece: routeEarpiece });
+                  }, true);
+                  document.documentElement.appendChild(routeBtn);
+                }
+                routeBtn.style.display = show ? 'block' : 'none';
+                if (show && !routeBtn.textContent) routeBtn.textContent = '\uD83D\uDD0A';
+              } catch (e) {}
+            };
+
             setInterval(function () {
               var active = captureLive() || remoteMediaPlaying();
               var now = Date.now();
               if (active) {
                 inactiveSince = 0;
-                if (!callActive) { callActive = true; post({ type: 'call', active: true }); }
+                if (!callActive) {
+                  callActive = true;
+                  routeEarpiece = false;
+                  if (routeBtn) routeBtn.textContent = '\uD83D\uDD0A';
+                  post({ type: 'call', active: true });
+                }
               } else if (callActive) {
                 if (!inactiveSince) inactiveSince = now;
                 if (now - inactiveSince > 8000) { callActive = false; post({ type: 'call', active: false }); }
               }
+              showRouteBtn(callActive);
             }, 2000);
 
             // While a call is active and the app is really in the background: report the page as visible (so Teams does not
@@ -1864,6 +1948,7 @@ jobs:
                         }
                         startBgKeeper(0);
                         diag("CALL active=" + callActive + " appVisible=" + inForeground);
+                        if (!callActive && routeEarpiece) setCallRoute(false);
                         if (CALL_USE_TELECOM && Build.VERSION.SDK_INT >= 26 && wasActive != callActive) {
                             if (callActive) TeamsConnectionService.startCall(getApplicationContext());
                             else TeamsConnectionService.endCall();
@@ -1874,6 +1959,8 @@ jobs:
                             ? TeamsForegroundService.ACTION_CALL_ON : TeamsForegroundService.ACTION_CALL_OFF);
                     } else if ("log".equals(type)) {
                         diag("page: " + message.optString("msg"));
+                    } else if ("route".equals(type)) {
+                        setCallRoute(message.optBoolean("earpiece"));
                     } else if ("notify".equals(type) && !inForeground) {
                         TeamsForegroundService.showMessage(this, message.optString("title"), message.optString("body"), message.optString("tag"));
                     }
@@ -1906,6 +1993,47 @@ jobs:
                     if (has(Manifest.permission.CAMERA) || has(Manifest.permission.RECORD_AUDIO)) {
                         bridge.getWebView().reload();
                     }
+                }
+            }
+
+            private boolean routeEarpiece = false;
+
+            // Switches the call sound between the loudspeaker (the default) and the earpiece
+            private void setCallRoute(boolean earpiece) {
+                try {
+                    android.media.AudioManager am = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                    if (earpiece) {
+                        for (android.media.AudioDeviceInfo d : am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)) {
+                            int t = d.getType();
+                            if (t == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET || t == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                                || t == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || t == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                                || t == android.media.AudioDeviceInfo.TYPE_USB_HEADSET) {
+                                diag("route: headset connected, keeping the headset");
+                                Toast.makeText(this, "Headset connected", Toast.LENGTH_SHORT).show();
+                                return;
+                            }
+                        }
+                        am.setMode(android.media.AudioManager.MODE_IN_COMMUNICATION);
+                        if (Build.VERSION.SDK_INT >= 31) {
+                            for (android.media.AudioDeviceInfo d : am.getAvailableCommunicationDevices()) {
+                                if (d.getType() == android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                                    diag("route: earpiece set=" + am.setCommunicationDevice(d));
+                                    break;
+                                }
+                            }
+                        } else {
+                            am.setSpeakerphoneOn(false);
+                        }
+                        routeEarpiece = true;
+                    } else {
+                        if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice();
+                        else am.setSpeakerphoneOn(true);
+                        am.setMode(android.media.AudioManager.MODE_NORMAL);
+                        routeEarpiece = false;
+                        diag("route: loudspeaker");
+                    }
+                } catch (Throwable t) {
+                    diag("route failed: " + t);
                 }
             }
 

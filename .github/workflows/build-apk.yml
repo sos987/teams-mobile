@@ -341,35 +341,42 @@ jobs:
             });
           } catch (e) {}
 
-          // Teams plays the remote call audio through a hidden, muted <audio> element (a Chrome workaround). Its own audio
-          // track is always silent, and after 60 s in the background the phone mutes the whole app because of that.
-          // A restarted element gets a fresh track, so while the app is in the background every hidden remote-audio element
-          // is paused and played again every 30 s (window.__teamsBg is set by the Android app).
+          // Teams plays the remote call audio through a hidden, muted <audio> element (a Chrome workaround). A muted element
+          // outputs pure silence, and 60 s of that in the background makes the phone stop that audio track, which freezes
+          // all incoming call audio. So the element is really played at a low volume (its real, non-silent sound), while
+          // Teams still sees it as muted at full volume.
+          var HIDDEN_ELEMENT_VOLUME = 0.05;
           if (KEEP_AUDIO_NONZERO) try {
-            var hiddenAudioEls = [];
+            var mutedDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'muted');
+            var volumeDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'volume');
             var play0 = HTMLMediaElement.prototype.play;
+            var lowVolumeEl = function (el) {
+              if (el.__teamsLowVol) return;
+              el.__teamsLowVol = true;
+              var fakeMuted = !!mutedDesc.get.call(el);
+              var fakeVolume = volumeDesc.get.call(el);
+              Object.defineProperty(el, 'muted', {
+                configurable: true,
+                get: function () { return fakeMuted; },
+                set: function (v) { fakeMuted = !!v; }
+              });
+              Object.defineProperty(el, 'volume', {
+                configurable: true,
+                get: function () { return fakeVolume; },
+                set: function (v) { fakeVolume = v; }
+              });
+              mutedDesc.set.call(el, false);
+              volumeDesc.set.call(el, HIDDEN_ELEMENT_VOLUME);
+              post({ type: 'log', msg: 'remote audio element now plays at low volume' });
+            };
             HTMLMediaElement.prototype.play = function () {
               try {
                 var st = this.srcObject;
                 if (st && typeof MediaStream !== 'undefined' && st instanceof MediaStream
-                    && st.getAudioTracks().length && !this.isConnected && hiddenAudioEls.indexOf(this) < 0) {
-                  hiddenAudioEls.push(this);
-                }
+                    && st.getAudioTracks().length && !this.isConnected) lowVolumeEl(this);
               } catch (e) {}
               return play0.apply(this, arguments);
             };
-            setInterval(function () {
-              if (!window.__teamsBg) return;
-              hiddenAudioEls.forEach(function (el) {
-                try {
-                  if (el.paused || el.ended) return;
-                  el.pause();
-                  var pr = play0.call(el);
-                  if (pr && pr.catch) pr.catch(function () {});
-                  post({ type: 'log', msg: 'remote audio element restarted' });
-                } catch (e) {}
-              });
-            }, 30000);
           } catch (e) {}
 
           // Calls: tell the Android app when a call is active (microphone/camera captured, or remote media playing), so it

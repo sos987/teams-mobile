@@ -407,14 +407,11 @@ jobs:
                 var label = outLabels[id] || '';
                 post({ type: 'log', msg: 'setSinkId id=' + String(id).slice(0, 12) + ' label=' + label });
                 var text = (label + ' ' + id).toLowerCase();
-                var ear = null;
-                if (/speaker/.test(text)) ear = false;
-                else if (/earpiece|handset|receiver|\bear\b/.test(text)) ear = true;
-                else if (/default|^\s*$/.test(text)) ear = false;
-                if (ear !== null) {
-                  post({ type: 'route', earpiece: ear });
-                  if (typeof window.__teamsRouteUi === 'function') window.__teamsRouteUi(ear);
-                }
+                var mode = null;
+                if (/speaker/.test(text)) mode = 'speaker';
+                else if (/bluetooth|headset|headphone|airpod|buds|wired|usb/.test(text)) mode = 'headset';
+                else if (/earpiece|handset|receiver|\bear\b/.test(text)) mode = 'earpiece';
+                if (mode !== null) post({ type: 'route', mode: mode });
               } catch (e) {}
             };
             [HTMLMediaElement.prototype, window.AudioContext && window.AudioContext.prototype].forEach(function (proto) {
@@ -425,6 +422,59 @@ jobs:
                 return sink0.apply(this, arguments);
               };
             });
+          } catch (e) {}
+
+          // Two-finger pinch on shared content: Teams only offers the + / - buttons for zooming, so a pinch presses them
+          // (or, if they cannot be found, sends the Ctrl + mouse wheel zoom that desktop Teams understands).
+          try {
+            var pinchOn = false;
+            var pinchRef = 0;
+            var pinchLast = 0;
+            var pinchDist = function (t) {
+              var dx = t[0].clientX - t[1].clientX;
+              var dy = t[0].clientY - t[1].clientY;
+              return Math.sqrt(dx * dx + dy * dy);
+            };
+            var findZoomButton = function (zoomIn) {
+              var re = zoomIn ? /zoom[\s_-]*in|increase[\s_-]*zoom|zoom[\s_-]*up/ : /zoom[\s_-]*out|decrease[\s_-]*zoom|zoom[\s_-]*down/;
+              var list = document.querySelectorAll('button,[role="button"],[data-tid]');
+              for (var i = 0; i < list.length; i++) {
+                var el = list[i];
+                if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+                var label = ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '') + ' '
+                  + (el.getAttribute('data-tid') || '')).toLowerCase();
+                if (re.test(label)) return el;
+              }
+              return null;
+            };
+            var zoomStep = function (zoomIn, x, y) {
+              var btn = findZoomButton(zoomIn);
+              if (btn) { btn.click(); return; }
+              var target = document.elementFromPoint(x, y) || document.body;
+              target.dispatchEvent(new WheelEvent('wheel', {
+                deltaY: zoomIn ? -100 : 100, ctrlKey: true, bubbles: true, cancelable: true, clientX: x, clientY: y
+              }));
+            };
+            document.addEventListener('touchstart', function (e) {
+              if (e.touches.length === 2) { pinchOn = true; pinchRef = pinchDist(e.touches); }
+            }, { passive: true, capture: true });
+            document.addEventListener('touchmove', function (e) {
+              if (!pinchOn || e.touches.length !== 2) return;
+              var d = pinchDist(e.touches);
+              var now = Date.now();
+              if (now - pinchLast < 150 || !pinchRef) return;
+              var ratio = d / pinchRef;
+              if (ratio > 1.1 || ratio < 0.9) {
+                var cx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+                var cy = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+                zoomStep(ratio > 1, cx, cy);
+                pinchRef = d;
+                pinchLast = now;
+              }
+            }, { passive: true, capture: true });
+            var pinchEnd = function (e) { if (e.touches.length < 2) pinchOn = false; };
+            document.addEventListener('touchend', pinchEnd, { passive: true, capture: true });
+            document.addEventListener('touchcancel', pinchEnd, { passive: true, capture: true });
           } catch (e) {}
 
           // Calls: tell the Android app when a call is active (microphone/camera captured, or remote media playing), so it
@@ -448,10 +498,14 @@ jobs:
 
             // Small round button, shown only during a call, that switches the call sound between loudspeaker and earpiece
             var routeBtn = null;
-            var routeEarpiece = false;
-            window.__teamsRouteUi = function (ear) {
-              routeEarpiece = !!ear;
-              if (routeBtn) routeBtn.textContent = routeEarpiece ? '\uD83D\uDCDE' : '\uD83D\uDD0A';
+            var routeMode = 'speaker';
+            var routeIcon = function () {
+              return routeMode === 'earpiece' ? '\uD83D\uDCDE' : (routeMode === 'headset' ? '\uD83C\uDFA7' : '\uD83D\uDD0A');
+            };
+            // Called by the Android app with the sound route that is really in use: speaker, earpiece or headset
+            window.__teamsRouteUi = function (mode) {
+              routeMode = mode;
+              if (routeBtn) routeBtn.textContent = routeIcon();
             };
             var showRouteBtn = function (show) {
               try {
@@ -465,14 +519,71 @@ jobs:
                   routeBtn.addEventListener('click', function (e) {
                     e.stopPropagation();
                     e.preventDefault();
-                    routeEarpiece = !routeEarpiece;
-                    routeBtn.textContent = routeEarpiece ? '\uD83D\uDCDE' : '\uD83D\uDD0A';
-                    post({ type: 'route', earpiece: routeEarpiece });
+                    post({ type: 'route', mode: 'next' });
                   }, true);
                   document.documentElement.appendChild(routeBtn);
                 }
                 routeBtn.style.display = show ? 'block' : 'none';
-                if (show && !routeBtn.textContent) routeBtn.textContent = '\uD83D\uDD0A';
+                if (show) routeBtn.textContent = routeIcon();
+              } catch (e) {}
+            };
+
+            // Round button above the sound-route button that mutes / unmutes the microphone by pressing Teams' own mute button
+            var micBtn = null;
+            var findMuteButton = function () {
+              var list = document.querySelectorAll('button,[role="button"],[data-tid]');
+              var fallback = null;
+              for (var i = 0; i < list.length; i++) {
+                var el = list[i];
+                var tid = (el.getAttribute('data-tid') || '').toLowerCase();
+                var label = ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '')).toLowerCase().trim();
+                if (tid === 'toggle-mute' || tid === 'microphone-button') return el;
+                if (!fallback && /^(un)?mute( mic(rophone)?)?$/.test(label)) fallback = el;
+              }
+              return fallback;
+            };
+            var micIsMuted = function (el) {
+              var label = ((el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '')).toLowerCase();
+              if (/unmute|turn on mic|turn mic on/.test(label)) return true;
+              if (/mute|turn off mic|turn mic off/.test(label)) return false;
+              return el.getAttribute('aria-pressed') === 'true';
+            };
+            var updateMicBtn = function () {
+              if (!micBtn) return;
+              var el = findMuteButton();
+              if (!el) { micBtn.style.opacity = '0.45'; return; }
+              micBtn.style.opacity = '1';
+              var muted = micIsMuted(el);
+              micBtn.textContent = muted ? '\uD83D\uDD07' : '\uD83C\uDFA4';
+              micBtn.style.background = muted ? 'rgba(196,49,75,0.92)' : 'rgba(40,40,40,0.82)';
+            };
+            var showMicBtn = function (show) {
+              try {
+                if (!micBtn) {
+                  if (!show || !document.documentElement) return;
+                  micBtn = document.createElement('div');
+                  micBtn.id = 'teams-mic-btn';
+                  micBtn.style.cssText = 'position:fixed;left:10px;bottom:176px;width:46px;height:46px;border-radius:23px;'
+                    + 'background:rgba(40,40,40,0.82);color:#fff;font-size:22px;line-height:46px;text-align:center;'
+                    + 'z-index:2147483647;box-shadow:0 1px 6px rgba(0,0,0,0.5);user-select:none;-webkit-user-select:none;';
+                  micBtn.textContent = '\uD83C\uDFA4';
+                  micBtn.addEventListener('click', function (e) {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    var el = findMuteButton();
+                    if (el) el.click();
+                    else {
+                      // Teams keyboard shortcut for mute
+                      var opts = { key: 'm', code: 'KeyM', keyCode: 77, which: 77, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true };
+                      document.dispatchEvent(new KeyboardEvent('keydown', opts));
+                      document.dispatchEvent(new KeyboardEvent('keyup', opts));
+                    }
+                    setTimeout(updateMicBtn, 300);
+                  }, true);
+                  document.documentElement.appendChild(micBtn);
+                }
+                micBtn.style.display = show ? 'block' : 'none';
+                if (show) updateMicBtn();
               } catch (e) {}
             };
 
@@ -483,8 +594,6 @@ jobs:
                 inactiveSince = 0;
                 if (!callActive) {
                   callActive = true;
-                  routeEarpiece = false;
-                  if (routeBtn) routeBtn.textContent = '\uD83D\uDD0A';
                   post({ type: 'call', active: true });
                 }
               } else if (callActive) {
@@ -492,6 +601,7 @@ jobs:
                 if (now - inactiveSince > 8000) { callActive = false; post({ type: 'call', active: false }); }
               }
               showRouteBtn(callActive);
+              showMicBtn(callActive);
             }, 2000);
 
             // While a call is active and the app is really in the background: report the page as visible (so Teams does not
@@ -1794,7 +1904,8 @@ jobs:
                         }
                         startBgKeeper(0);
                         diag("CALL active=" + callActive + " appVisible=" + inForeground);
-                        if (!callActive && routeEarpiece) setCallRoute(false);
+                        if (callActive && !wasActive) initCallRoute();
+                        else if (!callActive && wasActive) resetCallRoute();
                         bgHandler.removeCallbacks(diagTick);
                         if (DIAG_LOG && callActive) bgHandler.post(diagTick);
                         TeamsForegroundService.send(this, message.optBoolean("active")
@@ -1802,7 +1913,7 @@ jobs:
                     } else if ("log".equals(type)) {
                         diag("page: " + message.optString("msg"));
                     } else if ("route".equals(type)) {
-                        setCallRoute(message.optBoolean("earpiece"));
+                        setCallRoute(message.optString("mode", "next"));
                     } else if ("notify".equals(type) && !inForeground) {
                         TeamsForegroundService.showMessage(this, message.optString("title"), message.optString("body"), message.optString("tag"));
                     }
@@ -1838,42 +1949,111 @@ jobs:
                 }
             }
 
-            private boolean routeEarpiece = false;
+            private String routeMode = "speaker";
+            private boolean routeTouched = false;
 
-            // Switches the call sound between the loudspeaker (the default) and the earpiece
-            private void setCallRoute(boolean earpiece) {
+            private static boolean isHeadsetType(int t) {
+                return t == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET || t == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+                    || t == android.media.AudioDeviceInfo.TYPE_USB_HEADSET || t == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                    || t == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    || (Build.VERSION.SDK_INT >= 31 && (t == android.media.AudioDeviceInfo.TYPE_BLE_HEADSET
+                        || t == android.media.AudioDeviceInfo.TYPE_HEARING_AID));
+            }
+
+            private boolean headsetConnected(android.media.AudioManager am) {
+                for (android.media.AudioDeviceInfo d : am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)) {
+                    if (isHeadsetType(d.getType())) return true;
+                }
+                return false;
+            }
+
+            private android.media.AudioDeviceInfo findCommDevice(android.media.AudioManager am, String mode) {
+                if (Build.VERSION.SDK_INT < 31) return null;
+                for (android.media.AudioDeviceInfo d : am.getAvailableCommunicationDevices()) {
+                    int t = d.getType();
+                    if ("earpiece".equals(mode) && t == android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) return d;
+                    if ("speaker".equals(mode) && t == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) return d;
+                    if ("headset".equals(mode) && isHeadsetType(t) && t != android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) return d;
+                }
+                return null;
+            }
+
+            private void pageRouteUi(String mode) {
+                try {
+                    android.webkit.WebView w = getBridge() != null ? getBridge().getWebView() : null;
+                    if (w != null) w.evaluateJavascript("window.__teamsRouteUi&&window.__teamsRouteUi('" + mode + "')", null);
+                } catch (Throwable t) {
+                    diag("pageRouteUi failed: " + t);
+                }
+            }
+
+            // A new call starts on the loudspeaker, or on the headset if one is connected (what Android picks by itself)
+            private void initCallRoute() {
                 try {
                     android.media.AudioManager am = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
-                    if (earpiece) {
-                        for (android.media.AudioDeviceInfo d : am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS)) {
-                            int t = d.getType();
-                            if (t == android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET || t == android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES
-                                || t == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || t == android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                                || t == android.media.AudioDeviceInfo.TYPE_USB_HEADSET) {
-                                diag("route: headset connected, keeping the headset");
-                                Toast.makeText(this, "Headset connected", Toast.LENGTH_SHORT).show();
+                    routeMode = headsetConnected(am) ? "headset" : "speaker";
+                    routeTouched = false;
+                    pageRouteUi(routeMode);
+                } catch (Throwable t) {
+                    diag("initCallRoute failed: " + t);
+                }
+            }
+
+            private void resetCallRoute() {
+                try {
+                    if (routeTouched) {
+                        android.media.AudioManager am = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                        if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice();
+                        am.setMode(android.media.AudioManager.MODE_NORMAL);
+                    }
+                    routeTouched = false;
+                    routeMode = "speaker";
+                } catch (Throwable t) {
+                    diag("resetCallRoute failed: " + t);
+                }
+            }
+
+            // Switches the call sound: "speaker", "earpiece", "headset" (Bluetooth / wired), or "next" to go to the next one
+            private void setCallRoute(String mode) {
+                try {
+                    android.media.AudioManager am = (android.media.AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                    boolean headset = headsetConnected(am);
+                    if ("next".equals(mode)) {
+                        String[] order = headset ? new String[] {"speaker", "earpiece", "headset"} : new String[] {"speaker", "earpiece"};
+                        int idx = 0;
+                        for (int i = 0; i < order.length; i++) if (order[i].equals(routeMode)) idx = i;
+                        mode = order[(idx + 1) % order.length];
+                    }
+                    if ("headset".equals(mode) && !headset) {
+                        Toast.makeText(this, "No headset connected", Toast.LENGTH_SHORT).show();
+                        pageRouteUi(routeMode);
+                        return;
+                    }
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        if ("speaker".equals(mode) && !headset) {
+                            am.clearCommunicationDevice();
+                            am.setMode(android.media.AudioManager.MODE_NORMAL);
+                        } else {
+                            am.setMode(android.media.AudioManager.MODE_IN_COMMUNICATION);
+                            android.media.AudioDeviceInfo dev = findCommDevice(am, mode);
+                            if (dev == null || !am.setCommunicationDevice(dev)) {
+                                diag("route " + mode + ": device not available");
+                                Toast.makeText(this, "Audio output not available", Toast.LENGTH_SHORT).show();
+                                pageRouteUi(routeMode);
                                 return;
                             }
                         }
-                        am.setMode(android.media.AudioManager.MODE_IN_COMMUNICATION);
-                        if (Build.VERSION.SDK_INT >= 31) {
-                            for (android.media.AudioDeviceInfo d : am.getAvailableCommunicationDevices()) {
-                                if (d.getType() == android.media.AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
-                                    diag("route: earpiece set=" + am.setCommunicationDevice(d));
-                                    break;
-                                }
-                            }
-                        } else {
-                            am.setSpeakerphoneOn(false);
-                        }
-                        routeEarpiece = true;
-                    } else {
-                        if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice();
-                        else am.setSpeakerphoneOn(true);
+                    } else if ("speaker".equals(mode)) {
+                        am.setSpeakerphoneOn(true);
                         am.setMode(android.media.AudioManager.MODE_NORMAL);
-                        routeEarpiece = false;
-                        diag("route: loudspeaker");
+                    } else {
+                        am.setMode(android.media.AudioManager.MODE_IN_COMMUNICATION);
+                        am.setSpeakerphoneOn(false);
                     }
+                    routeMode = mode;
+                    routeTouched = true;
+                    diag("route: " + mode);
+                    pageRouteUi(mode);
                 } catch (Throwable t) {
                     diag("route failed: " + t);
                 }

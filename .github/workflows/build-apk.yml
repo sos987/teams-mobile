@@ -235,8 +235,8 @@ jobs:
           if (!NATIVE_UACH) try {
             var uaMatch = /Chrome\/(\d+)/.exec(navigator.userAgent);
             var major = uaMatch ? uaMatch[1] : '157'; // follow the real WebView version, never hardcode
-            var brands = [{ brand: 'Chromium', version: major }, { brand: 'Google Chrome', version: major }, { brand: 'Not A(Brand)', version: '99' }];
-            var full = [{ brand: 'Chromium', version: major + '.0.0.0' }, { brand: 'Google Chrome', version: major + '.0.0.0' }, { brand: 'Not A(Brand)', version: '99.0.0.0' }];
+            var brands = [{ brand: 'Chromium', version: major }, { brand: 'Microsoft Edge', version: major }, { brand: 'Not A(Brand)', version: '99' }];
+            var full = [{ brand: 'Chromium', version: major + '.0.0.0' }, { brand: 'Microsoft Edge', version: major + '.0.0.0' }, { brand: 'Not A(Brand)', version: '99.0.0.0' }];
             var uad = {
               brands: brands, mobile: false, platform: 'Linux',
               getHighEntropyValues: function () {
@@ -1770,7 +1770,8 @@ jobs:
             }
 
             private String buildDesktopUserAgent() {
-                return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chromeMajor() + ".0.0.0 Safari/537.36";
+                // Same identity as Edge in desktop mode (the live events play there): Chrome token plus the Edg token
+                return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chromeMajor() + ".0.0.0 Safari/537.36 Edg/" + chromeMajor() + ".0.0.0";
             }
 
             private boolean nativeHintsApplied = false;
@@ -1785,7 +1786,7 @@ jobs:
                     UserAgentMetadata cur = WebSettingsCompat.getUserAgentMetadata(wv.getSettings());
                     List<UserAgentMetadata.BrandVersion> brands = new ArrayList<>();
                     for (UserAgentMetadata.BrandVersion b : cur.getBrandVersionList()) {
-                        String name = "Android WebView".equals(b.getBrand()) ? "Google Chrome" : b.getBrand();
+                        String name = "Android WebView".equals(b.getBrand()) ? "Microsoft Edge" : b.getBrand();
                         brands.add(new UserAgentMetadata.BrandVersion.Builder()
                             .setBrand(name)
                             .setMajorVersion(b.getMajorVersion())
@@ -2035,7 +2036,12 @@ jobs:
                 try {
                     if (url == null) return;
                     String l = url.toLowerCase(java.util.Locale.US);
-                    if (l.contains("meetup-join") || l.contains("/l/meeting") || l.contains("/meet/")) lastMeetingUrl = url;
+                    boolean join = l.contains("meetup-join");
+                    boolean other = l.contains("/l/meeting") || l.contains("/meet/");
+                    String cur = lastMeetingUrl;
+                    boolean curJoin = cur != null && cur.toLowerCase(java.util.Locale.US).contains("meetup-join");
+                    // A real join link is never replaced by a weaker details link
+                    if (join || (other && !curJoin)) lastMeetingUrl = url;
                 } catch (Throwable ignored) {
                     // keep the previous link
                 }
@@ -2072,6 +2078,17 @@ jobs:
                 }
             }
 
+            // msteams://teams/l/meeting/... (or msteams:/l/meeting/...) -> https://teams.microsoft.com/l/meeting/...
+            private String msteamsToHttps(String url) {
+                String rest = url.substring(url.indexOf(':') + 1);
+                while (rest.startsWith("/")) rest = rest.substring(1);
+                if (rest.startsWith("https://") || rest.startsWith("http://")) return rest;
+                if (rest.startsWith("teams.microsoft.com") || rest.startsWith("teams.cloud.microsoft")) return "https://" + rest;
+                if (rest.startsWith("teams/") || rest.startsWith("teams?")) rest = rest.substring(5);
+                if (!rest.startsWith("/")) rest = "/" + rest;
+                return "https://teams.microsoft.com" + rest;
+            }
+
             // Microsoft pages (Teams, live events, meeting joins) open inside the app, everything else in the browser.
             private void routeLink(WebView main, String url) {
                 String target = unwrapSafeLink(url);
@@ -2080,7 +2097,7 @@ jobs:
                 String scheme = uri.getScheme();
                 if ("msteams".equals(scheme)) {
                     // Teams web tries to start the Teams app: nothing to open here, but the link tells us which meeting it is
-                    noteMeetingUrl("https://" + target.substring(target.indexOf("://") + 3));
+                    noteMeetingUrl(msteamsToHttps(target));
                     return;
                 }
                 boolean web = "https".equals(scheme) || "http".equals(scheme);

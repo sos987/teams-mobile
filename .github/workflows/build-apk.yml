@@ -85,8 +85,15 @@ jobs:
             try {
               if (window.TeamsNative && typeof window.TeamsNative.postMessage === 'function') {
                 window.TeamsNative.postMessage(JSON.stringify(message));
+              } else if (!IS_TOP && message && message.type === 'log') {
+                window.top.postMessage({ __tlog: String(message.msg).slice(0, 300), __from: location.host }, '*');
               }
             } catch (e) {}
+          }
+          if (IS_TOP) {
+            window.addEventListener('message', function (ev) {
+              try { if (ev.data && ev.data.__tlog) post({ type: 'log', msg: '[frame ' + ev.data.__from + '] ' + ev.data.__tlog }); } catch (e) {}
+            });
           }
 
           // Teams' service worker fails on reload in WebView on some devices (first load works, every later load ends in
@@ -720,7 +727,17 @@ jobs:
               var where = (IS_TOP ? 'top ' : 'frame ') + location.host;
               var elog = function (m) { post({ type: 'log', msg: ('[evt] ' + m).slice(0, 320) }); };
               var noq = function (u) { return String(u || '').split('?')[0].split('#')[0]; };
-              elog(where + ' page start');
+              elog(where + ' page start name=' + String(window.name).slice(0, 40) + ' href=' + location.href.split('?')[0].slice(0, 90));
+              try {
+                var ms = window.MediaSource, mm = window.ManagedMediaSource, v0 = document.createElement('video');
+                var types = ['video/mp4; codecs="avc1.42E01E"', 'video/mp4; codecs="avc1.64001F"', 'video/mp4; codecs="avc1.640028"', 'video/mp4; codecs="avc1.64002A"',
+                  'video/mp4; codecs="avc1.64001F,mp4a.40.2"', 'video/mp4; codecs="avc1.640028,mp4a.40.2"', 'video/mp2t; codecs="avc1.64001F,mp4a.40.2"',
+                  'video/webm; codecs="vp9"', 'video/webm; codecs="vp8"', 'audio/mp4; codecs="mp4a.40.2"', 'audio/webm; codecs="opus"'];
+                elog(where + ' mse ' + types.map(function (t, i) { return i + ':' + (ms && ms.isTypeSupported ? (ms.isTypeSupported(t) ? 'Y' : 'n') : '?'); }).join(' ')
+                  + ' | mms=' + (typeof mm) + ' wasm=' + (typeof WebAssembly) + ' offscreen=' + (typeof OffscreenCanvas) + ' rvfc=' + ('requestVideoFrameCallback' in v0)
+                  + ' pip=' + (typeof document.pictureInPictureEnabled) + ' hls=' + v0.canPlayType('application/vnd.apple.mpegurl') + ' ws=' + (typeof WebSocket)
+                  + ' rtc=' + (typeof RTCPeerConnection) + ' worker=' + (typeof Worker) + ' bc=' + (typeof BroadcastChannel) + ' mc=' + (typeof MessageChannel));
+              } catch (e) { elog(where + ' probe error ' + e); }
               elog(where + ' features secure=' + window.isSecureContext + ' sw=' + (typeof navigator.serviceWorker) + ' sharedWorker=' + (typeof window.SharedWorker)
                 + ' mse=' + (typeof window.MediaSource) + ' eme=' + (typeof navigator.requestMediaKeySystemAccess) + ' wt=' + (typeof window.WebTransport)
                 + ' codecs=' + (typeof window.VideoDecoder) + ' coi=' + window.crossOriginIsolated + ' ua=' + navigator.userAgent.slice(0, 120));
@@ -765,7 +782,8 @@ jobs:
                 try {
                   var u = new URL(String(url), location.href);
                   var path = u.pathname;
-                  if (API_SKIP.test(path) || HOST_SKIP.test(u.host)) return;
+                  var keep = /hydra|ml-player|ecdn|mediastream|streaming-container|live-stream/i.test(u.host + path);
+                  if (!keep && (API_SKIP.test(path) || HOST_SKIP.test(u.host))) return;
                   var tag = method + ' ' + status + ' ' + u.host + path;
                   if (nPlain < 450) { nPlain++; clog(tag.slice(0, 220)); }
                   if (BODY_RE.test(u.host + path) && nBody < 70) {

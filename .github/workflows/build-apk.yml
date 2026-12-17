@@ -756,7 +756,9 @@ jobs:
               window.addEventListener('unhandledrejection', function (e) {
                 var r = e.reason;
                 var st = (r && r.stack) ? String(r.stack).split('\n').slice(1, 4).map(function (x) { return x.trim().replace(/\?.*?(:\d+:\d+)/, '$1').slice(0, 90); }).join(' <- ') : '';
-                elog(where + ' rejection ' + (r && r.message ? (r.name + ': ' + r.message) : r) + (st ? ' | ' + st : ''));
+                var rs;
+                try { rs = (r && r.message) ? (r.name + ': ' + r.message) : (typeof r === 'object' ? JSON.stringify(r, function (k, v) { return (typeof v === 'string' && v.length > 80) ? v.slice(0, 80) : v; }) : String(r)); } catch (e4) { rs = String(r); }
+                elog(where + ' rejection ' + String(rs).slice(0, 240) + (st ? ' | ' + st : ''));
               });
               document.addEventListener('error', function (e) {
                 var t = e.target;
@@ -804,6 +806,58 @@ jobs:
                 probe(navigator.clipboard, 'writeText', 'clipboard.writeText');
                 probe(navigator.mediaSession, 'setActionHandler', 'mediaSession.setActionHandler');
               } catch (e3) {}
+              // The page's hidden frames (about:blank / srcdoc) never get our injected script, so hook them from the outside
+              var hookWin = function (w, tag) {
+                try {
+                  if (!w || w.__evtHooked) return;
+                  w.__evtHooked = true;
+                  elog('hook frame ' + tag);
+                  var wrapP = function (obj, name, label) {
+                    if (!obj || typeof obj[name] !== 'function') return;
+                    var o0 = obj[name];
+                    obj[name] = function () {
+                      var args = [].slice.call(arguments).map(function (a) { try { return typeof a === 'object' ? JSON.stringify(a).slice(0, 140) : String(a).slice(0, 60); } catch (e) { return '?'; } }).join(',');
+                      var pr;
+                      try { pr = o0.apply(this, arguments); } catch (err) { elog(tag + ' THROW ' + label + ' ' + (err && err.name) + ': ' + (err && err.message)); throw err; }
+                      if (pr && pr.then) pr.then(function () { elog(tag + ' ok ' + label); }, function (err) { elog(tag + ' FAIL ' + label + ' ' + (err && err.name) + ': ' + (err && err.message) + ' args=' + args); });
+                      else elog(tag + ' call ' + label);
+                      return pr;
+                    };
+                  };
+                  var md2 = w.navigator && w.navigator.mediaDevices;
+                  wrapP(md2, 'getUserMedia', 'getUserMedia');
+                  wrapP(md2, 'enumerateDevices', 'enumerateDevices');
+                  wrapP(w.MediaDevices && w.MediaDevices.prototype, 'getUserMedia', 'MD.getUserMedia');
+                  var RP = w.RTCPeerConnection && w.RTCPeerConnection.prototype;
+                  ['createOffer', 'createAnswer', 'setLocalDescription', 'setRemoteDescription', 'addTrack', 'addTransceiver', 'setConfiguration', 'createDataChannel'].forEach(function (n) { wrapP(RP, n, 'pc.' + n); });
+                  var RS = w.RTCRtpSender && w.RTCRtpSender.prototype;
+                  ['replaceTrack', 'setParameters'].forEach(function (n) { wrapP(RS, n, 'sender.' + n); });
+                  wrapP(w.HTMLMediaElement && w.HTMLMediaElement.prototype, 'setSinkId', 'setSinkId');
+                  wrapP(w.AudioContext && w.AudioContext.prototype, 'resume', 'ac.resume');
+                  w.addEventListener('unhandledrejection', function (e) {
+                    var r = e.reason; var rs2;
+                    try { rs2 = (r && r.message) ? (r.name + ': ' + r.message) : JSON.stringify(r); } catch (x) { rs2 = String(r); }
+                    elog(tag + ' rejection ' + String(rs2).slice(0, 200));
+                  });
+                  w.addEventListener('error', function (e) { elog(tag + ' error ' + (e.message || '') + ' @' + noq(e.filename) + ':' + e.lineno); }, true);
+                } catch (e) { elog('hook frame failed ' + tag + ' ' + e); }
+              };
+              var scanFrames = function () {
+                try {
+                  [].slice.call(document.querySelectorAll('iframe')).forEach(function (f, i) {
+                    var tag = 'iframe#' + i + '[' + noq(f.src || f.getAttribute('srcdoc') && 'srcdoc' || 'blank').slice(0, 60) + ' allow=' + (f.getAttribute('allow') || '') + ' sandbox=' + (f.getAttribute('sandbox') || '-') + ']';
+                    var w = null;
+                    try { w = f.contentWindow; w.document; } catch (cross) { if (!f.__seen) { f.__seen = true; elog('cross-origin ' + tag); } return; }
+                    hookWin(w, tag);
+                  });
+                } catch (e) {}
+              };
+              if (IS_TOP) {
+                try { new MutationObserver(scanFrames).observe(document, { childList: true, subtree: true }); } catch (e) {}
+                setInterval(scanFrames, 400);
+                // the top page's own WebRTC / device calls too
+                hookWin(window, 'top');
+              }
               if (IS_TOP) setInterval(function () {
                 try {
                   var fr = [].slice.call(document.querySelectorAll('iframe,video')).map(function (n) {

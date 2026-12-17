@@ -589,6 +589,41 @@ jobs:
 
             // Round button above the mic button: opens the current meeting / live event link in Chrome (live events do not play in the app)
             var chromeBtn = null;
+            // Remember which meeting this is: a "Join" link that was clicked, or the meeting chat id seen in Teams' own requests
+            try {
+              document.addEventListener('click', function (e) {
+                var a = e.target && e.target.closest ? e.target.closest('a[href*="meetup-join"]') : null;
+                if (a && a.href) window.__meetUrl = a.href;
+              }, true);
+              var meetRe = /(19(?::|%3a)meeting_[A-Za-z0-9_-]+(?:@|%40)thread\.v2)/i;
+              var seeMeeting = function (u) {
+                try {
+                  var m = meetRe.exec(String(u));
+                  if (m) window.__meetThread = decodeURIComponent(m[1]);
+                } catch (e2) {}
+              };
+              var fetch1 = window.fetch;
+              if (typeof fetch1 === 'function') {
+                window.fetch = function () {
+                  try { var a0 = arguments[0]; seeMeeting(a0 && a0.url ? a0.url : a0); } catch (e3) {}
+                  return fetch1.apply(this, arguments);
+                };
+              }
+              var xo1 = XMLHttpRequest.prototype.open;
+              XMLHttpRequest.prototype.open = function (m, u) {
+                seeMeeting(u);
+                return xo1.apply(this, arguments);
+              };
+            } catch (e) {}
+            var meetingUrlFromPage = function () {
+              try {
+                if (window.__meetUrl) return window.__meetUrl;
+                var a = document.querySelector('a[href*="meetup-join"]');
+                if (a && a.href) return a.href;
+                if (window.__meetThread) return 'https://teams.microsoft.com/l/meetup-join/' + encodeURIComponent(window.__meetThread) + '/0';
+              } catch (e) {}
+              return '';
+            };
             var showChromeBtn = function (show) {
               try {
                 if (!chromeBtn) {
@@ -602,7 +637,7 @@ jobs:
                   chromeBtn.addEventListener('click', function (e) {
                     e.stopPropagation();
                     e.preventDefault();
-                    post({ type: 'openChrome' });
+                    post({ type: 'openChrome', url: meetingUrlFromPage() });
                   }, true);
                   document.documentElement.appendChild(chromeBtn);
                 }
@@ -616,7 +651,7 @@ jobs:
                 var t = (document.body.innerText || '').toLowerCase();
                 if (t.indexOf("can't load the live event") !== -1 || t.indexOf('cannot load the live event') !== -1) {
                   autoChromeDone = true;
-                  post({ type: 'openChrome' });
+                  post({ type: 'openChrome', url: meetingUrlFromPage() });
                 }
               } catch (e) {}
             };
@@ -2043,6 +2078,11 @@ jobs:
                 noteMeetingUrl(target);
                 Uri uri = Uri.parse(target);
                 String scheme = uri.getScheme();
+                if ("msteams".equals(scheme)) {
+                    // Teams web tries to start the Teams app: nothing to open here, but the link tells us which meeting it is
+                    noteMeetingUrl("https://" + target.substring(target.indexOf("://") + 3));
+                    return;
+                }
                 boolean web = "https".equals(scheme) || "http".equals(scheme);
                 if (web && isMicrosoftHost(uri.getHost())) {
                     main.loadUrl(target);
@@ -2091,6 +2131,8 @@ jobs:
                     } else if ("log".equals(type)) {
                         diag("page: " + message.optString("msg"));
                     } else if ("openChrome".equals(type)) {
+                        String pageUrl = message.optString("url", "");
+                        if (pageUrl.startsWith("https://")) lastMeetingUrl = pageUrl;
                         openMeetingInChrome();
                     } else if ("route".equals(type)) {
                         setCallRoute(message.optString("mode", "next"));

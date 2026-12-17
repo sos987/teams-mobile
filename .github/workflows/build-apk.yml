@@ -55,14 +55,14 @@ jobs:
         # Runtime permissions: Capacitor's WebChromeClient asks for CAMERA / RECORD_AUDIO when Teams calls getUserMedia().
         # BLUETOOTH_CONNECT routes call audio to BT headsets (Android 12+), POST_NOTIFICATIONS shows notifications (Android 13+).
         # The FOREGROUND_SERVICE* permissions and WAKE_LOCK are for keeping calls and the session alive in the background.
-        sed -i 's#</manifest>#    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />\n    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />\n    <uses-feature android:name="android.hardware.microphone" android:required="false" />\n</manifest>#' "$MANIFEST"
+        sed -i 's#</manifest>#    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />\n    </manifest>#' "$MANIFEST"
 
         # Foreground service that keeps the session / calls alive
-        sed -i 's#</application>#        <service android:name=".TeamsForegroundService" android:exported="false" android:foregroundServiceType="dataSync|mediaPlayback|phoneCall|microphone|camera|specialUse">\n            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps the Teams web session alive in the background for messages and calls" />\n        </service>\n    </application>#' "$MANIFEST"
+        sed -i 's#</application>#        <service android:name=".TeamsForegroundService" android:exported="false" android:foregroundServiceType="dataSync|mediaPlayback|specialUse">\n            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps the Teams web session alive in the background for messages and calls" />\n        </service>\n    </application>#' "$MANIFEST"
 
         echo "---- Resulting manifest ----"
         cat "$MANIFEST"
-        grep -q "android.permission.RECORD_AUDIO" "$MANIFEST" || { echo "Permission patch failed"; exit 1; }
+        grep -q "android.permission.POST_NOTIFICATIONS" "$MANIFEST" || { echo "Permission patch failed"; exit 1; }
         grep -q "TeamsForegroundService" "$MANIFEST" || { echo "Service patch failed"; exit 1; }
 
     - name: Add Page Hooks Script and androidx.webkit Dependency
@@ -78,6 +78,7 @@ jobs:
 
           var IS_TEAMS = /^teams\.(cloud\.microsoft|microsoft\.com)$/.test(location.hostname);
           var IS_TOP = (window === window.top);
+          var NO_MEDIA = true; // TEST BUILD: no camera / microphone / sound support at all, like a plain browser without devices
 
           // Talks to the Android app (only exists on the Teams origins, see MainActivity.installNativeBridge)
           function post(message) {
@@ -113,7 +114,7 @@ jobs:
               var originalQuery = P.query;
               P.query = function (descriptor) {
                 var name = descriptor && descriptor.name;
-                var overridden = (name === 'microphone' || name === 'camera' || (IS_TEAMS && name === 'notifications'));
+                var overridden = ((!NO_MEDIA && (name === 'microphone' || name === 'camera')) || (IS_TEAMS && name === 'notifications'));
                 return originalQuery.apply(this, arguments).then(function (status) {
                   if (overridden) {
                     try { Object.defineProperty(status, 'state', { get: function () { return 'granted'; } }); } catch (e) {}
@@ -217,7 +218,7 @@ jobs:
 
           try {
             var MDP = window.MediaDevices && window.MediaDevices.prototype;
-            if (MDP && MDP.getUserMedia) {
+            if (!NO_MEDIA && MDP && MDP.getUserMedia) {
               var originalGetUserMedia = MDP.getUserMedia;
               MDP.getUserMedia = function () {
                 return originalGetUserMedia.apply(this, arguments).then(function (stream) {
@@ -384,7 +385,7 @@ jobs:
           try {
             var outLabels = {};
             var md = navigator.mediaDevices;
-            if (md && typeof md.enumerateDevices === 'function') {
+            if (!NO_MEDIA && md && typeof md.enumerateDevices === 'function') {
               var enum0 = md.enumerateDevices.bind(md);
               md.enumerateDevices = function () {
                 return enum0().then(function (list) {
@@ -510,7 +511,7 @@ jobs:
             var showRouteBtn = function (show) {
               try {
                 if (!routeBtn) {
-                  if (!show || !document.documentElement) return;
+                  if (NO_MEDIA || !show || !document.documentElement) return;
                   routeBtn = document.createElement('div');
                   routeBtn.id = 'teams-route-btn';
                   routeBtn.style.cssText = 'position:fixed;left:10px;bottom:120px;width:46px;height:46px;border-radius:23px;'
@@ -560,7 +561,7 @@ jobs:
             var showMicBtn = function (show) {
               try {
                 if (!micBtn) {
-                  if (!show || !document.documentElement) return;
+                  if (NO_MEDIA || !show || !document.documentElement) return;
                   micBtn = document.createElement('div');
                   micBtn.id = 'teams-mic-btn';
                   micBtn.style.cssText = 'position:fixed;left:10px;bottom:176px;width:46px;height:46px;border-radius:23px;'
@@ -1241,6 +1242,7 @@ jobs:
             // Records app / audio / screen events in memory while you use the app. Tap "Share log" in the app's notification
             // Set DIAG_LOG to true to collect a diagnostic log (shared from the notification again after re-adding the action).
             static final boolean DIAG_LOG = false;
+            static final boolean NO_MEDIA = true; // TEST BUILD: no camera / mic / sound support
             private static final java.util.ArrayDeque<String> DIAG = new java.util.ArrayDeque<>();
 
             static void diag(String line) {
@@ -1570,6 +1572,7 @@ jobs:
                                 request.grant(request.getResources());
                                 return;
                             }
+                            if (NO_MEDIA) { request.deny(); return; }
                             boolean ok = (!needCamera || has(Manifest.permission.CAMERA))
                                     && (!needMic || has(Manifest.permission.RECORD_AUDIO));
                             if (ok) {
@@ -1900,9 +1903,9 @@ jobs:
 
                 // Ask for camera/mic up-front, so they are already granted when Teams probes devices.
                 List<String> missing = new ArrayList<>();
-                if (!has(Manifest.permission.CAMERA)) missing.add(Manifest.permission.CAMERA);
-                if (!has(Manifest.permission.RECORD_AUDIO)) missing.add(Manifest.permission.RECORD_AUDIO);
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !has(Manifest.permission.BLUETOOTH_CONNECT)) {
+                if (!NO_MEDIA && !has(Manifest.permission.CAMERA)) missing.add(Manifest.permission.CAMERA);
+                if (!NO_MEDIA && !has(Manifest.permission.RECORD_AUDIO)) missing.add(Manifest.permission.RECORD_AUDIO);
+                if (!NO_MEDIA && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !has(Manifest.permission.BLUETOOTH_CONNECT)) {
                     missing.add(Manifest.permission.BLUETOOTH_CONNECT);
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !has(Manifest.permission.POST_NOTIFICATIONS)) {
@@ -2139,11 +2142,11 @@ jobs:
                         }
                         startBgKeeper(0);
                         diag("CALL active=" + callActive + " appVisible=" + inForeground);
-                        if (callActive && !wasActive) initCallRoute();
-                        else if (!callActive && wasActive) resetCallRoute();
+                        if (!NO_MEDIA && callActive && !wasActive) initCallRoute();
+                        else if (!NO_MEDIA && !callActive && wasActive) resetCallRoute();
                         bgHandler.removeCallbacks(diagTick);
                         if (DIAG_LOG && callActive) bgHandler.post(diagTick);
-                        TeamsForegroundService.send(this, message.optBoolean("active")
+                        if (!NO_MEDIA) TeamsForegroundService.send(this, message.optBoolean("active")
                             ? TeamsForegroundService.ACTION_CALL_ON : TeamsForegroundService.ACTION_CALL_OFF);
                     } else if ("log".equals(type)) {
                         diag("page: " + message.optString("msg"));

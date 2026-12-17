@@ -92,7 +92,7 @@ jobs:
           // Teams' service worker fails on reload in WebView on some devices (first load works, every later load ends in
           // net::ERR_FAILED). Hide service workers from the page and unregister existing ones so Teams loads from the network.
           // Set to false to turn this off again.
-          var DISABLE_SERVICE_WORKER = false; // TEST: live events need Teams' service worker (see SW_PROXY in MainActivity)
+          var DISABLE_SERVICE_WORKER = true;
           if (DISABLE_SERVICE_WORKER) {
             try {
               if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
@@ -724,6 +724,57 @@ jobs:
               elog(where + ' features secure=' + window.isSecureContext + ' sw=' + (typeof navigator.serviceWorker) + ' sharedWorker=' + (typeof window.SharedWorker)
                 + ' mse=' + (typeof window.MediaSource) + ' eme=' + (typeof navigator.requestMediaKeySystemAccess) + ' wt=' + (typeof window.WebTransport)
                 + ' codecs=' + (typeof window.VideoDecoder) + ' coi=' + window.crossOriginIsolated + ' ua=' + navigator.userAgent.slice(0, 120));
+
+              // Join-flow capture: which API calls happen and what they say (secrets, SDP, long strings are redacted)
+              var API_SKIP = /\.(js|css|png|jpe?g|gif|svg|woff2?|map|ico|json\.gz)$/i;
+              var HOST_SKIP = /onecdn|aadcdn|res\.cdn|static\.microsoft|msauth|clarity|browser\.events|events\.data|telemetry/i;
+              var BODY_RE = /conv|call|meeting|broadcast|event|stream|join|calling|flightproxy|mtsvc|chatsvc|\/mt\/|trouter|presence|scenario/i;
+              var SECRET = /token|secret|password|cookie|auth|sdp|offer|answer|candidate|ice|ticket|key|signature|sas|credential|cert|fingerprint|email|upn|mail|name|phone/i;
+              var nPlain = 0, nBody = 0;
+              var clog = function (m) { post({ type: 'log', msg: ('[api] ' + m).slice(0, 330) }); };
+              var summ = function (obj) {
+                var out = [], n = 0;
+                (function w(v, p, d) {
+                  if (n > 160 || d > 7 || v === null || v === undefined) return;
+                  if (Array.isArray(v)) {
+                    out.push(p + '[]=' + v.length); n++;
+                    for (var i = 0; i < Math.min(v.length, 3); i++) w(v[i], p + '[' + i + ']', d + 1);
+                    return;
+                  }
+                  if (typeof v === 'object') { for (var k in v) w(v[k], p ? p + '.' + k : k, d + 1); return; }
+                  n++;
+                  var key = p.split('.').pop();
+                  if (SECRET.test(key)) { out.push(p + '=<x>'); return; }
+                  if (typeof v === 'string') {
+                    if (v.length > 60 || /eyJ|^[A-Za-z0-9+\/=_\-]{40,}$/.test(v) || /@/.test(v)) v = '<' + v.length + 'ch>';
+                    out.push(p + '=' + JSON.stringify(v));
+                  } else out.push(p + '=' + v);
+                })(obj, '', 0);
+                return out;
+              };
+              var emitBody = function (tag, text) {
+                try {
+                  if (typeof text !== 'string' || text.length > 200000) return;
+                  var c = text.charAt(0);
+                  if (c !== '{' && c !== '[') return;
+                  var parts = summ(JSON.parse(text)).join(' ; ');
+                  for (var i = 0; i < 10 && parts.length; i++) { clog(tag + ' ' + parts.slice(0, 270)); parts = parts.slice(270); }
+                } catch (e) {}
+              };
+              var cap = function (method, url, reqBody, status, getText) {
+                try {
+                  var u = new URL(String(url), location.href);
+                  var path = u.pathname;
+                  if (API_SKIP.test(path) || HOST_SKIP.test(u.host)) return;
+                  var tag = method + ' ' + status + ' ' + u.host + path;
+                  if (nPlain < 450) { nPlain++; clog(tag.slice(0, 220)); }
+                  if (BODY_RE.test(u.host + path) && nBody < 70) {
+                    nBody++;
+                    if (typeof reqBody === 'string') emitBody('REQ ' + path.slice(-40), reqBody);
+                    getText(function (t) { emitBody('RES ' + status + ' ' + path.slice(-40), t); });
+                  }
+                } catch (e) {}
+              };
               try {
                 var WS0 = window.WebSocket;
                 window.WebSocket = new Proxy(WS0, {
@@ -736,11 +787,20 @@ jobs:
                   }
                 });
                 var xo = XMLHttpRequest.prototype.open;
+                var xs = XMLHttpRequest.prototype.send;
                 XMLHttpRequest.prototype.open = function (m, u) {
                   var us = noq(u);
-                  this.addEventListener('loadend', function () { if (this.status === 0 || this.status >= 400) elog('xhr ' + this.status + ' ' + us); });
+                  var xhr = this;
+                  xhr.__m = m; xhr.__u = u;
+                  xhr.addEventListener('loadend', function () {
+                    if (this.status === 0 || this.status >= 400) elog('xhr ' + this.status + ' ' + us);
+                    cap(String(m).toUpperCase(), u, xhr.__b, this.status, function (cb) {
+                      try { cb(xhr.responseType === '' || xhr.responseType === 'text' ? xhr.responseText : null); } catch (e) {}
+                    });
+                  });
                   return xo.apply(this, arguments);
                 };
+                XMLHttpRequest.prototype.send = function (b) { this.__b = b; return xs.apply(this, arguments); };
                 var gum0 = navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
                 if (gum0) {
                   navigator.mediaDevices.getUserMedia = function (c) {
@@ -872,8 +932,17 @@ jobs:
                 window.fetch = function () {
                   var u = arguments[0];
                   var us = noq(u && u.url ? u.url : u);
+                  var init = arguments[1];
+                  var meth = String((init && init.method) || (u && u.method) || 'GET').toUpperCase();
+                  var rb = init && typeof init.body === 'string' ? init.body : undefined;
+                  var rawu = u && u.url ? u.url : u;
                   var pr = f0.apply(this, arguments);
-                  pr.then(function (r) { if (!r.ok) elog('fetch ' + r.status + ' ' + us); }, function (err) { elog('fetch FAIL ' + us + ' ' + err); });
+                  pr.then(function (r) {
+                    if (!r.ok) elog('fetch ' + r.status + ' ' + us);
+                    cap(meth, rawu, rb, r.status, function (cb) {
+                      try { r.clone().text().then(cb, function () {}); } catch (e) {}
+                    });
+                  }, function (err) { elog('fetch FAIL ' + us + ' ' + err); });
                   return pr;
                 };
               }
@@ -1338,7 +1407,7 @@ jobs:
                 String stamp = new java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.US).format(new java.util.Date());
                 synchronized (DIAG) {
                     DIAG.addLast(stamp + " " + line);
-                    while (DIAG.size() > 1200) DIAG.removeFirst();
+                    while (DIAG.size() > 4000) DIAG.removeFirst();
                 }
             }
 
@@ -1783,7 +1852,7 @@ jobs:
             // Teams' service worker (needed by live events) makes its own requests, and the WebView gives those the phone's default
             // identity (mobile Android) instead of the desktop one set for pages. Re-send the worker's plain GET requests to Teams
             // ourselves with the desktop identity. Anything unusual falls back to the normal WebView behaviour (return null).
-            private static final boolean SW_PROXY = true;
+            private static final boolean SW_PROXY = false;
             private int swReqCount = 0;
 
             private void installServiceWorkerProxy() {

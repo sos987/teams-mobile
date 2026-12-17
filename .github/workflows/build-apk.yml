@@ -1956,6 +1956,11 @@ jobs:
             // ourselves with the desktop identity. Anything unusual falls back to the normal WebView behaviour (return null).
             private static final boolean SW_PROXY = false;
             private int swReqCount = 0;
+            private boolean stripIsolationHeaders = false;
+            // The live event player frame (streaming-container.html) is sent with 'Document-Isolation-Policy', which Android WebView does
+            // not handle the way desktop Chrome does: the frame ends up cut off from the page and never starts. Re-fetch that one file
+            // ourselves without the isolation headers. Set to false to turn off.
+            private static final boolean STRIP_PLAYER_ISOLATION = true;
 
             private void installServiceWorkerProxy() {
                 try {
@@ -2036,6 +2041,11 @@ jobs:
                         if (k == null || h.getValue() == null || h.getValue().isEmpty()) continue;
                         String lk = k.toLowerCase(java.util.Locale.US);
                         if (lk.equals("content-encoding") || lk.equals("content-length") || lk.equals("transfer-encoding") || lk.equals("set-cookie")) continue;
+                        if (stripIsolationHeaders && (lk.equals("document-isolation-policy") || lk.equals("cross-origin-opener-policy")
+                            || lk.equals("cross-origin-embedder-policy") || lk.equals("cross-origin-resource-policy"))) {
+                            diag("stripped header " + k + ": " + h.getValue());
+                            continue;
+                        }
                         out.put(k, android.text.TextUtils.join(", ", h.getValue()));
                     }
                     String ct = c.getContentType();
@@ -2092,6 +2102,24 @@ jobs:
                                     }
                                 }
                             } catch (Throwable ignored) {}
+                            try {
+                                if (STRIP_PLAYER_ISOLATION && "GET".equals(request.getMethod())) {
+                                    Uri pu = request.getUrl();
+                                    String pth = pu.getPath();
+                                    if (pth != null && pth.endsWith("/v2/streaming-container.html") && isTeamsHost(pu.getHost())) {
+                                        stripIsolationHeaders = true;
+                                        try {
+                                            WebResourceResponse r = proxyWorkerRequest(request);
+                                            if (r != null) { diag("player frame served without isolation headers"); return r; }
+                                            diag("player frame proxy returned null");
+                                        } finally {
+                                            stripIsolationHeaders = false;
+                                        }
+                                    }
+                                }
+                            } catch (Throwable t) {
+                                diag("player frame proxy failed " + t);
+                            }
                             return super.shouldInterceptRequest(view, request);
                         }
 

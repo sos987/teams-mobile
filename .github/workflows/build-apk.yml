@@ -92,7 +92,7 @@ jobs:
           // Teams' service worker fails on reload in WebView on some devices (first load works, every later load ends in
           // net::ERR_FAILED). Hide service workers from the page and unregister existing ones so Teams loads from the network.
           // Set to false to turn this off again.
-          var DISABLE_SERVICE_WORKER = true;
+          var DISABLE_SERVICE_WORKER = false; // TEST: live events need Teams' service worker
           if (DISABLE_SERVICE_WORKER) {
             try {
               if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
@@ -715,7 +715,7 @@ jobs:
             } catch (e) {}
 
             // Event diagnostics (TEMPORARY, for finding out why Teams live events / town halls do not start)
-            var EVT_DIAG = false;
+            var EVT_DIAG = true;
             if (EVT_DIAG) try {
               var where = (IS_TOP ? 'top ' : 'frame ') + location.host;
               var elog = function (m) { post({ type: 'log', msg: ('[evt] ' + m).slice(0, 320) }); };
@@ -880,7 +880,7 @@ jobs:
             } catch (e) {}
 
             // Diagnostic log lines for the app's "Share log" (heartbeat + media events). Set to false to turn off.
-            var DIAG_LOG = false;
+            var DIAG_LOG = true;
             if (DIAG_LOG) try {
               var dlog = function (m) { post({ type: 'log', msg: String(m) }); };
               var realState = function () {
@@ -1271,6 +1271,8 @@ jobs:
         import android.view.View;
         import android.view.WindowManager;
         import android.webkit.CookieManager;
+        import android.webkit.ServiceWorkerClient;
+        import android.webkit.ServiceWorkerController;
         import android.webkit.PermissionRequest;
         import android.webkit.ValueCallback;
         import android.webkit.WebBackForwardList;
@@ -1327,7 +1329,7 @@ jobs:
             // ---- Diagnostic log (for finding out why call audio drops) --------------------------------------------------
             // Records app / audio / screen events in memory while you use the app. Tap "Share log" in the app's notification
             // Set DIAG_LOG to true to collect a diagnostic log (shared from the notification again after re-adding the action).
-            static final boolean DIAG_LOG = false;
+            static final boolean DIAG_LOG = true;
             static final boolean NO_MEDIA = false; // TEST BUILD: no camera / mic / sound support
             private static final java.util.ArrayDeque<String> DIAG = new java.util.ArrayDeque<>();
 
@@ -1768,6 +1770,35 @@ jobs:
                 });
             }
 
+            // Teams' service worker makes its own requests; log what they are (and what identity they carry)
+            private int swReqCount = 0;
+
+            private void installServiceWorkerLogging() {
+                try {
+                    if (!DIAG_LOG || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
+                    ServiceWorkerController.getInstance().setServiceWorkerClient(new ServiceWorkerClient() {
+                        @Override
+                        public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
+                            try {
+                                if (swReqCount++ < 120) {
+                                    java.util.Map<String, String> h = request.getRequestHeaders();
+                                    String ua = h != null ? h.get("User-Agent") : null;
+                                    String mob = h != null ? h.get("sec-ch-ua-mobile") : null;
+                                    diag("sw-req " + request.getMethod() + " " + stripQuery(request.getUrl().toString())
+                                        + (swReqCount <= 3 ? " ua=" + ua + " mobile=" + mob : ""));
+                                }
+                            } catch (Throwable ignored) {
+                                // logging only
+                            }
+                            return null;
+                        }
+                    });
+                    diag("service worker logging on");
+                } catch (Throwable t) {
+                    diag("service worker logging failed: " + t);
+                }
+            }
+
             private void installNavigationClient() {
                 try {
                     bridge.getWebView().setWebViewClient(new BridgeWebViewClient(bridge) {
@@ -1808,6 +1839,7 @@ jobs:
                                 String detail = "Code " + error.getErrorCode() + ": " + error.getDescription()
                                     + "\nURL: " + stripQuery(request.getUrl().toString());
                                 trail("ERROR " + detail.replace("\n", " | "));
+                                diag("MAIN FRAME ERROR " + detail.replace("\n", " | "));
                                 showErrorPage(view, "Page could not be loaded", detail);
                                 return;
                             }
@@ -2006,6 +2038,7 @@ jobs:
 
                 installMediaPermissionClient();
                 installNavigationClient();
+                installServiceWorkerLogging();
                 setDesktopIdentity();
                 installPageHooks();
                 installNativeBridge();

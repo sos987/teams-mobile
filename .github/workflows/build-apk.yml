@@ -92,7 +92,7 @@ jobs:
           // Teams' service worker fails on reload in WebView on some devices (first load works, every later load ends in
           // net::ERR_FAILED). Hide service workers from the page and unregister existing ones so Teams loads from the network.
           // Set to false to turn this off again.
-          var DISABLE_SERVICE_WORKER = false; // TEST: live events need Teams' service worker
+          var DISABLE_SERVICE_WORKER = false; // TEST: live events need Teams' service worker (see SW_PROXY in MainActivity)
           if (DISABLE_SERVICE_WORKER) {
             try {
               if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
@@ -1761,7 +1761,17 @@ jobs:
                 synchronized (navTrail) {
                     for (String t : navTrail) sb.append(esc(t)).append("\n");
                 }
-                sb.append("</pre></body></html>");
+                sb.append("</pre>");
+                if (DIAG_LOG) {
+                    sb.append("<h3>Log (last lines)</h3><pre style='white-space:pre-wrap;word-break:break-all;font-size:11px'>");
+                    synchronized (DIAG) {
+                        int skip = Math.max(0, DIAG.size() - 60);
+                        int n = 0;
+                        for (String d : DIAG) { if (n++ >= skip) sb.append(esc(d.length() > 220 ? d.substring(0, 220) : d)).append("\n"); }
+                    }
+                    sb.append("</pre>");
+                }
+                sb.append("</body></html>");
                 view.post(new Runnable() {
                     @Override
                     public void run() {
@@ -1770,33 +1780,108 @@ jobs:
                 });
             }
 
-            // Teams' service worker makes its own requests; log what they are (and what identity they carry)
+            // Teams' service worker (needed by live events) makes its own requests, and the WebView gives those the phone's default
+            // identity (mobile Android) instead of the desktop one set for pages. Re-send the worker's plain GET requests to Teams
+            // ourselves with the desktop identity. Anything unusual falls back to the normal WebView behaviour (return null).
+            private static final boolean SW_PROXY = true;
             private int swReqCount = 0;
 
-            private void installServiceWorkerLogging() {
+            private void installServiceWorkerProxy() {
                 try {
-                    if (!DIAG_LOG || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
+                    if (!SW_PROXY || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
                     ServiceWorkerController.getInstance().setServiceWorkerClient(new ServiceWorkerClient() {
                         @Override
                         public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
                             try {
-                                if (swReqCount++ < 120) {
-                                    java.util.Map<String, String> h = request.getRequestHeaders();
-                                    String ua = h != null ? h.get("User-Agent") : null;
-                                    String mob = h != null ? h.get("sec-ch-ua-mobile") : null;
-                                    diag("sw-req " + request.getMethod() + " " + stripQuery(request.getUrl().toString())
-                                        + (swReqCount <= 3 ? " ua=" + ua + " mobile=" + mob : ""));
-                                }
-                            } catch (Throwable ignored) {
-                                // logging only
+                                return proxyWorkerRequest(request);
+                            } catch (Throwable t) {
+                                diag("sw-proxy failed " + stripQuery(String.valueOf(request.getUrl())) + " " + t);
+                                return null;
                             }
-                            return null;
                         }
                     });
-                    diag("service worker logging on");
+                    diag("service worker proxy on");
                 } catch (Throwable t) {
-                    diag("service worker logging failed: " + t);
+                    diag("service worker proxy setup failed: " + t);
                 }
+            }
+
+            private static boolean isTeamsHost(String h) {
+                return h != null && (h.equals("teams.cloud.microsoft") || h.endsWith(".teams.cloud.microsoft")
+                    || h.equals("teams.microsoft.com") || h.endsWith(".teams.microsoft.com"));
+            }
+
+            private WebResourceResponse proxyWorkerRequest(WebResourceRequest request) throws Exception {
+                if (!"GET".equals(request.getMethod())) return null;
+                Uri uri = request.getUrl();
+                if (!"https".equals(uri.getScheme()) || !isTeamsHost(uri.getHost())) return null;
+                long t0 = System.currentTimeMillis();
+                String cur = uri.toString();
+                java.util.Map<String, String> in = request.getRequestHeaders();
+                String major = chromeMajor();
+                for (int hop = 0; hop < 6; hop++) {
+                    java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(cur).openConnection();
+                    c.setInstanceFollowRedirects(false);
+                    c.setConnectTimeout(15000);
+                    c.setReadTimeout(60000);
+                    c.setRequestMethod("GET");
+                    if (in != null) {
+                        for (java.util.Map.Entry<String, String> e : in.entrySet()) {
+                            String k = e.getKey() == null ? "" : e.getKey().toLowerCase(java.util.Locale.US);
+                            if (k.isEmpty() || k.equals("host") || k.equals("accept-encoding") || k.equals("user-agent") || k.equals("cookie")
+                                || k.equals("if-none-match") || k.equals("if-modified-since") || k.equals("connection")
+                                || k.equals("content-length") || k.startsWith("sec-ch-ua")) continue;
+                            c.setRequestProperty(e.getKey(), e.getValue());
+                        }
+                    }
+                    c.setRequestProperty("User-Agent", buildDesktopUserAgent());
+                    c.setRequestProperty("sec-ch-ua", "\"Chromium\";v=\"" + major + "\", \"Google Chrome\";v=\"" + major + "\", \"Not A(Brand)\";v=\"99\"");
+                    c.setRequestProperty("sec-ch-ua-mobile", "?0");
+                    c.setRequestProperty("sec-ch-ua-platform", "\"Linux\"");
+                    String cookie = CookieManager.getInstance().getCookie(cur);
+                    if (cookie != null && !cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
+                    int code = c.getResponseCode();
+                    for (java.util.Map.Entry<String, java.util.List<String>> h : c.getHeaderFields().entrySet()) {
+                        if (h.getKey() != null && h.getKey().equalsIgnoreCase("set-cookie")) {
+                            for (String sc : h.getValue()) CookieManager.getInstance().setCookie(cur, sc);
+                        }
+                    }
+                    if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                        String loc = c.getHeaderField("Location");
+                        c.disconnect();
+                        if (loc == null) return null;
+                        cur = new java.net.URL(new java.net.URL(cur), loc).toString();
+                        continue;
+                    }
+                    if (code < 200 || (code >= 300 && code < 400) || code > 599 || code == 204 || code == 205) {
+                        c.disconnect();
+                        return null;
+                    }
+                    java.io.InputStream body = code >= 400 ? c.getErrorStream() : c.getInputStream();
+                    if (body == null) body = new java.io.ByteArrayInputStream(new byte[0]);
+                    java.util.Map<String, String> out = new java.util.HashMap<>();
+                    for (java.util.Map.Entry<String, java.util.List<String>> h : c.getHeaderFields().entrySet()) {
+                        String k = h.getKey();
+                        if (k == null || h.getValue() == null || h.getValue().isEmpty()) continue;
+                        String lk = k.toLowerCase(java.util.Locale.US);
+                        if (lk.equals("content-encoding") || lk.equals("content-length") || lk.equals("transfer-encoding") || lk.equals("set-cookie")) continue;
+                        out.put(k, android.text.TextUtils.join(", ", h.getValue()));
+                    }
+                    String ct = c.getContentType();
+                    String mime = "application/octet-stream";
+                    String enc = null;
+                    if (ct != null) {
+                        String[] parts = ct.split(";");
+                        mime = parts[0].trim();
+                        for (int i = 1; i < parts.length; i++) {
+                            String p = parts[i].trim();
+                            if (p.toLowerCase(java.util.Locale.US).startsWith("charset=")) enc = p.substring(8).replace("\"", "");
+                        }
+                    }
+                    if (swReqCount++ < 150) diag("sw-proxy " + code + " " + stripQuery(uri.toString()) + " " + (System.currentTimeMillis() - t0) + "ms hops=" + hop);
+                    return new WebResourceResponse(mime, enc, code, code >= 400 ? "Error" : "OK", out, body);
+                }
+                return null;
             }
 
             private void installNavigationClient() {
@@ -2038,7 +2123,7 @@ jobs:
 
                 installMediaPermissionClient();
                 installNavigationClient();
-                installServiceWorkerLogging();
+                installServiceWorkerProxy();
                 setDesktopIdentity();
                 installPageHooks();
                 installNativeBridge();

@@ -55,14 +55,14 @@ jobs:
         # Runtime permissions: Capacitor's WebChromeClient asks for CAMERA / RECORD_AUDIO when Teams calls getUserMedia().
         # BLUETOOTH_CONNECT routes call audio to BT headsets (Android 12+), POST_NOTIFICATIONS shows notifications (Android 13+).
         # The FOREGROUND_SERVICE* permissions and WAKE_LOCK are for keeping calls and the session alive in the background.
-        sed -i 's#</manifest>#    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />\n    </manifest>#' "$MANIFEST"
+        sed -i 's#</manifest>#    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />\n    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.WAKE_LOCK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />\n    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />\n    <uses-feature android:name="android.hardware.camera" android:required="false" />\n    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />\n    <uses-feature android:name="android.hardware.microphone" android:required="false" />\n    </manifest>#' "$MANIFEST"
 
         # Foreground service that keeps the session / calls alive
-        sed -i 's#</application>#        <service android:name=".TeamsForegroundService" android:exported="false" android:foregroundServiceType="dataSync|mediaPlayback|specialUse">\n            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps the Teams web session alive in the background for messages and calls" />\n        </service>\n    </application>#' "$MANIFEST"
+        sed -i 's#</application>#        <service android:name=".TeamsForegroundService" android:exported="false" android:foregroundServiceType="dataSync|mediaPlayback|phoneCall|microphone|camera|specialUse">\n            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Keeps the Teams web session alive in the background for messages and calls" />\n        </service>\n    </application>#' "$MANIFEST"
 
         echo "---- Resulting manifest ----"
         cat "$MANIFEST"
-        grep -q "android.permission.POST_NOTIFICATIONS" "$MANIFEST" || { echo "Permission patch failed"; exit 1; }
+        grep -q "android.permission.RECORD_AUDIO" "$MANIFEST" || { echo "Permission patch failed"; exit 1; }
         grep -q "TeamsForegroundService" "$MANIFEST" || { echo "Service patch failed"; exit 1; }
 
     - name: Add Page Hooks Script and androidx.webkit Dependency
@@ -78,7 +78,7 @@ jobs:
 
           var IS_TEAMS = /^teams\.(cloud\.microsoft|microsoft\.com)$/.test(location.hostname);
           var IS_TOP = (window === window.top);
-          var NO_MEDIA = true; // TEST BUILD: no camera / microphone / sound support at all, like a plain browser without devices
+          var NO_MEDIA = false; // TEST BUILD: no camera / microphone / sound support at all, like a plain browser without devices
 
           // Talks to the Android app (only exists on the Teams origins, see MainActivity.installNativeBridge)
           function post(message) {
@@ -319,7 +319,7 @@ jobs:
           // Xiaomi's audio layer mutes the whole app when one of its audio tracks has carried only silence for 60 s while the
           // app is in the background. Teams keeps several silent AudioContexts open, so every context gets an inaudible tone
           // (about -54 dB, 20 Hz, below what a phone speaker can reproduce) to keep its track from being "all zeros".
-          var KEEP_AUDIO_NONZERO = false; // TEST BUILD: audio hooks off (live-event hypothesis)
+          var KEEP_AUDIO_NONZERO = true;
           if (KEEP_AUDIO_NONZERO) try {
             ['AudioContext', 'webkitAudioContext'].forEach(function (name) {
               var AC0 = window[name];
@@ -1242,7 +1242,7 @@ jobs:
             // Records app / audio / screen events in memory while you use the app. Tap "Share log" in the app's notification
             // Set DIAG_LOG to true to collect a diagnostic log (shared from the notification again after re-adding the action).
             static final boolean DIAG_LOG = false;
-            static final boolean NO_MEDIA = true; // TEST BUILD: no camera / mic / sound support
+            static final boolean NO_MEDIA = false; // TEST BUILD: no camera / mic / sound support
             private static final java.util.ArrayDeque<String> DIAG = new java.util.ArrayDeque<>();
 
             static void diag(String line) {
@@ -1690,7 +1690,8 @@ jobs:
                             boolean redirect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && request.isRedirect();
                             trail((redirect ? "redirect " : "navigate ") + (request.isForMainFrame() ? "" : "(subframe) ")
                                 + stripQuery(request.getUrl().toString()));
-                            if (request.isForMainFrame()) noteMeetingUrl(request.getUrl().toString());
+                            if (!request.isForMainFrame()) return false; // never block or hand over frames (the live event player runs in one)
+                            noteMeetingUrl(request.getUrl().toString());
                             // Links in invitations/mails are often wrapped in Safe Links: open the real target (in the app if it is Microsoft)
                             if (request.isForMainFrame() && !redirect && isSafeLink(request.getUrl().toString())) {
                                 routeLink(view, request.getUrl().toString());

@@ -987,6 +987,18 @@ jobs:
                 try {
                   [].slice.call(document.querySelectorAll('iframe')).forEach(function (f, i) {
                     var tag = 'iframe#' + i + '[' + noq(f.src || f.getAttribute('srcdoc') && 'srcdoc' || 'blank').slice(0, 60) + ' allow=' + (f.getAttribute('allow') || '') + ' sandbox=' + (f.getAttribute('sandbox') || '-') + ']';
+                    if (/streaming-container/.test(f.src || '') && !f.__attrs) {
+                      f.__attrs = true;
+                      try { elog('sc attrs ' + f.getAttributeNames().map(function (a) { return a + '=' + String(f.getAttribute(a)).slice(0, 70); }).join(' ; ') + ' | credentialless=' + f.credentialless); } catch (x) {}
+                      try { f.addEventListener('load', function () { elog('sc load event'); }); } catch (x) {}
+                      try {
+                        fetch(f.src + (f.src.indexOf('?') >= 0 ? '&' : '?') + 'dbg=1', { credentials: 'include' }).then(function (r) {
+                          var hs = []; r.headers.forEach(function (v, k) { if (/policy|opener|embedder|resource|frame|sandbox|content-type|origin/i.test(k)) hs.push(k + ': ' + String(v).replace(/\s+/g, ' ').slice(0, 110)); });
+                          elog('sc fetch ' + r.status + ' ' + hs.join(' ; '));
+                          return r.text();
+                        }).then(function (t) { elog('sc body(' + t.length + ') ' + t.replace(/\s+/g, ' ').replace(/[A-Za-z0-9+\/_=-]{30,}/g, '<x>').slice(0, 500)); }).catch(function (e) { elog('sc fetch FAIL ' + e); });
+                      } catch (x) {}
+                    }
                     var w = null;
                     try { w = f.contentWindow; w.document; } catch (cross) { if (!f.__seen) { f.__seen = true; elog('cross-origin ' + tag); } return; }
                     hookWin(w, tag);
@@ -2087,6 +2099,8 @@ jobs:
                         }
 
                         private int seenLive = 0;
+                        private long scUntil = 0;
+                        private int scSeen = 0;
                         private final java.util.regex.Pattern LIVE_URL = java.util.regex.Pattern.compile(
                             "hydra|ml-player|\\.ecdn\\.teams|sdk\\.ecdn|mediastream|streaming-container|livemessages|teamsevents|live-stream|generate-local|peer5|provision-tenant|calling-broadcast|services-live|/v2/worker/precompiled-(webrtc|web-worker-)",
                             java.util.regex.Pattern.CASE_INSENSITIVE);
@@ -2094,6 +2108,19 @@ jobs:
                         @Override
                         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                             try {
+                                if (DIAG_LOG) {
+                                    long nowMs = System.currentTimeMillis();
+                                    Uri qu = request.getUrl();
+                                    String qp = qu.getPath();
+                                    String qq = qu.getQuery();
+                                    if (qp != null && qp.endsWith("/v2/streaming-container.html") && (qq == null || !qq.contains("dbg=1"))) scUntil = nowMs + 12000;
+                                    if (nowMs < scUntil && scSeen < 150) {
+                                        scSeen++;
+                                        String ref = request.getRequestHeaders() == null ? null : request.getRequestHeaders().get("Referer");
+                                        diag("req+ " + request.getMethod() + (request.isForMainFrame() ? " main " : " ") + qu.getHost() + (qp == null ? "" : qp)
+                                            + " ref=" + (ref == null ? "-" : stripQuery(ref)));
+                                    }
+                                }
                                 if (DIAG_LOG && seenLive < 500) {
                                     String u = stripQuery(request.getUrl().toString());
                                     if (LIVE_URL.matcher(u).find()) {
@@ -2106,7 +2133,8 @@ jobs:
                                 if (STRIP_PLAYER_ISOLATION && "GET".equals(request.getMethod())) {
                                     Uri pu = request.getUrl();
                                     String pth = pu.getPath();
-                                    if (pth != null && pth.endsWith("/v2/streaming-container.html") && isTeamsHost(pu.getHost())) {
+                                    String pq = pu.getQuery();
+                                    if (pth != null && pth.endsWith("/v2/streaming-container.html") && isTeamsHost(pu.getHost()) && (pq == null || !pq.contains("dbg=1"))) {
                                         stripIsolationHeaders = true;
                                         try {
                                             WebResourceResponse r = proxyWorkerRequest(request);

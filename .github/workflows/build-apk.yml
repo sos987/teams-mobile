@@ -828,6 +828,26 @@ jobs:
                   };
                 }
               } catch (e2) {}
+              if (IS_TOP) try {
+                var KEEP_SC = true;
+                var isSc = function (n) { try { return !!n && n.tagName === 'IFRAME' && /streaming-container/.test(n.getAttribute('src') || n.src || ''); } catch (x) { return false; } };
+                var scStk = function () { try { return String(new Error().stack).split('\n').slice(2, 8).map(function (x) { return x.trim().replace(/\?.*?(:\d+:\d+)/, '$1').slice(0, 110); }).join(' <- '); } catch (x) { return '?'; } };
+                var rcOrig = Node.prototype.removeChild;
+                Node.prototype.removeChild = function (c) { if (isSc(c)) { elog('SC removeChild keep=' + KEEP_SC + ' ' + scStk()); if (KEEP_SC) return c; } return rcOrig.apply(this, arguments); };
+                var rmOrig = Element.prototype.remove;
+                Element.prototype.remove = function () { if (isSc(this)) { elog('SC remove() keep=' + KEEP_SC + ' ' + scStk()); if (KEEP_SC) return; } return rmOrig.apply(this, arguments); };
+                var apOrig = Node.prototype.appendChild;
+                Node.prototype.appendChild = function (c) { if (isSc(c)) elog('SC appendChild ' + scStk()); return apOrig.apply(this, arguments); };
+                var inOrig = Node.prototype.insertBefore;
+                Node.prototype.insertBefore = function (c) { if (isSc(c)) elog('SC insertBefore ' + scStk()); return inOrig.apply(this, arguments); };
+                new MutationObserver(function (ms) {
+                  ms.forEach(function (m) {
+                    [].forEach.call(m.removedNodes, function (n) {
+                      try { if (n.nodeType === 1 && (isSc(n) || (n.querySelector && n.querySelector('iframe[src*="streaming-container"]')))) elog('SC mutation-removed from <' + (m.target.tagName || '?') + '> inDoc=' + document.contains(n)); } catch (x) {}
+                    });
+                  });
+                }).observe(document.documentElement, { childList: true, subtree: true });
+              } catch (e5) { elog('SC hook fail ' + e5); }
               window.addEventListener('error', function (e) {
                 elog(where + ' error ' + (e.message || '') + ' @' + noq(e.filename) + ':' + e.lineno);
               }, true);
@@ -954,7 +974,7 @@ jobs:
                             if (sw2 && sw2.getRegistrations) sw2.getRegistrations().then(function (r) { elog('sc swRegs ' + r.length + ' ' + r.map(function (x) { return noq(x.scope) + ' active=' + !!x.active; }).join(',')); }, function (e) { elog('sc swRegs FAIL ' + e); });
                             if (sw2 && sw2.ready) { var t0 = Date.now(); sw2.ready.then(function () { elog('sc sw.ready after ' + (Date.now() - t0) + 'ms'); }); }
                           }
-                        } catch (e) { elog('sc probe err ' + e); }
+                        } catch (e) { if (lastSig !== 'ERR') { lastSig = 'ERR'; elog('sc probe err ' + e + ' at ' + (n * 0.25).toFixed(2) + 's connected=' + f.isConnected); } }
                         if (n > 240) clearInterval(iv);
                       }, 250);
                     }

@@ -587,6 +587,40 @@ jobs:
               } catch (e) {}
             };
 
+            // Round button above the mic button: opens the current meeting / live event link in Chrome (live events do not play in the app)
+            var chromeBtn = null;
+            var showChromeBtn = function (show) {
+              try {
+                if (!chromeBtn) {
+                  if (!show || !document.documentElement) return;
+                  chromeBtn = document.createElement('div');
+                  chromeBtn.id = 'teams-chrome-btn';
+                  chromeBtn.style.cssText = 'position:fixed;left:10px;bottom:232px;width:46px;height:46px;border-radius:23px;'
+                    + 'background:rgba(40,40,40,0.82);color:#fff;font-size:22px;line-height:46px;text-align:center;'
+                    + 'z-index:2147483647;box-shadow:0 1px 6px rgba(0,0,0,0.5);user-select:none;-webkit-user-select:none;';
+                  chromeBtn.textContent = '\uD83C\uDF10';
+                  chromeBtn.addEventListener('click', function (e) {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    post({ type: 'openChrome' });
+                  }, true);
+                  document.documentElement.appendChild(chromeBtn);
+                }
+                chromeBtn.style.display = show ? 'block' : 'none';
+              } catch (e) {}
+            };
+            var autoChromeDone = false;
+            var checkLiveEventError = function () {
+              try {
+                if (autoChromeDone || !document.body) return;
+                var t = (document.body.innerText || '').toLowerCase();
+                if (t.indexOf("can't load the live event") !== -1 || t.indexOf('cannot load the live event') !== -1) {
+                  autoChromeDone = true;
+                  post({ type: 'openChrome' });
+                }
+              } catch (e) {}
+            };
+
             setInterval(function () {
               var active = captureLive() || remoteMediaPlaying();
               var now = Date.now();
@@ -602,6 +636,8 @@ jobs:
               }
               showRouteBtn(callActive);
               showMicBtn(callActive);
+              showChromeBtn(callActive);
+              if (callActive) checkLiveEventError();
             }, 2000);
 
             // While a call is active and the app is really in the background: report the page as visible (so Teams does not
@@ -643,7 +679,7 @@ jobs:
             } catch (e) {}
 
             // Event diagnostics (TEMPORARY, for finding out why Teams live events / town halls do not start)
-            var EVT_DIAG = true;
+            var EVT_DIAG = false;
             if (EVT_DIAG) try {
               var where = (IS_TOP ? 'top ' : 'frame ') + location.host;
               var elog = function (m) { post({ type: 'log', msg: ('[evt] ' + m).slice(0, 320) }); };
@@ -1169,7 +1205,7 @@ jobs:
             // ---- Diagnostic log (for finding out why call audio drops) --------------------------------------------------
             // Records app / audio / screen events in memory while you use the app. Tap "Share log" in the app's notification
             // Set DIAG_LOG to true to collect a diagnostic log (shared from the notification again after re-adding the action).
-            static final boolean DIAG_LOG = true;
+            static final boolean DIAG_LOG = false;
             private static final java.util.ArrayDeque<String> DIAG = new java.util.ArrayDeque<>();
 
             static void diag(String line) {
@@ -1616,6 +1652,7 @@ jobs:
                             boolean redirect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && request.isRedirect();
                             trail((redirect ? "redirect " : "navigate ") + (request.isForMainFrame() ? "" : "(subframe) ")
                                 + stripQuery(request.getUrl().toString()));
+                            if (request.isForMainFrame()) noteMeetingUrl(request.getUrl().toString());
                             // Links in invitations/mails are often wrapped in Safe Links: open the real target (in the app if it is Microsoft)
                             if (request.isForMainFrame() && !redirect && isSafeLink(request.getUrl().toString())) {
                                 routeLink(view, request.getUrl().toString());
@@ -1629,6 +1666,7 @@ jobs:
                         @Override
                         public void onPageStarted(WebView view, String url, Bitmap favicon) {
                             trail("started " + stripQuery(url));
+                            noteMeetingUrl(url);
                             super.onPageStarted(view, url, favicon);
                         }
 
@@ -1955,6 +1993,42 @@ jobs:
                 return url;
             }
 
+            // The newest meeting / live event link the app was asked to open (used by the "open in Chrome" button)
+            private volatile String lastMeetingUrl = null;
+
+            private void noteMeetingUrl(String url) {
+                try {
+                    if (url == null) return;
+                    String l = url.toLowerCase(java.util.Locale.US);
+                    if (l.contains("meetup-join") || l.contains("/l/meeting") || l.contains("/meet/")) lastMeetingUrl = url;
+                } catch (Throwable ignored) {
+                    // keep the previous link
+                }
+            }
+
+            private void openMeetingInChrome() {
+                final String url = lastMeetingUrl;
+                if (url == null) {
+                    Toast.makeText(this, "No meeting link known yet. Open the link in the app again first.", Toast.LENGTH_LONG).show();
+                    return;
+                }
+                try {
+                    Intent chrome = new Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage("com.android.chrome")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    try {
+                        startActivity(chrome);
+                    } catch (Exception noChrome) {
+                        openExternally(url);
+                    }
+                    // Leave the meeting in the app so the same user does not join twice
+                    WebView wv = bridge.getWebView();
+                    if (wv != null) wv.loadUrl(START_URL);
+                    Toast.makeText(this, "Opened in Chrome. Use Desktop site there if asked.", Toast.LENGTH_LONG).show();
+                } catch (Throwable t) {
+                    diag("openMeetingInChrome failed: " + t);
+                }
+            }
+
             private void openExternally(String url) {
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
@@ -1966,6 +2040,7 @@ jobs:
             // Microsoft pages (Teams, live events, meeting joins) open inside the app, everything else in the browser.
             private void routeLink(WebView main, String url) {
                 String target = unwrapSafeLink(url);
+                noteMeetingUrl(target);
                 Uri uri = Uri.parse(target);
                 String scheme = uri.getScheme();
                 boolean web = "https".equals(scheme) || "http".equals(scheme);
@@ -2015,6 +2090,8 @@ jobs:
                             ? TeamsForegroundService.ACTION_CALL_ON : TeamsForegroundService.ACTION_CALL_OFF);
                     } else if ("log".equals(type)) {
                         diag("page: " + message.optString("msg"));
+                    } else if ("openChrome".equals(type)) {
+                        openMeetingInChrome();
                     } else if ("route".equals(type)) {
                         setCallRoute(message.optString("mode", "next"));
                     } else if ("notify".equals(type) && !inForeground) {

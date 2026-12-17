@@ -649,6 +649,35 @@ jobs:
               var elog = function (m) { post({ type: 'log', msg: ('[evt] ' + m).slice(0, 320) }); };
               var noq = function (u) { return String(u || '').split('?')[0].split('#')[0]; };
               elog(where + ' page start');
+              elog(where + ' features secure=' + window.isSecureContext + ' sw=' + (typeof navigator.serviceWorker) + ' sharedWorker=' + (typeof window.SharedWorker)
+                + ' mse=' + (typeof window.MediaSource) + ' eme=' + (typeof navigator.requestMediaKeySystemAccess) + ' wt=' + (typeof window.WebTransport)
+                + ' codecs=' + (typeof window.VideoDecoder) + ' coi=' + window.crossOriginIsolated + ' ua=' + navigator.userAgent.slice(0, 120));
+              try {
+                var WS0 = window.WebSocket;
+                window.WebSocket = new Proxy(WS0, {
+                  construct: function (t, a, nt) {
+                    var ws = Reflect.construct(t, a, nt);
+                    var u = noq(a[0]);
+                    ws.addEventListener('error', function () { elog('ws error ' + u); });
+                    ws.addEventListener('close', function (ev) { if (ev.code !== 1000) elog('ws close ' + ev.code + ' ' + u); });
+                    return ws;
+                  }
+                });
+                var xo = XMLHttpRequest.prototype.open;
+                XMLHttpRequest.prototype.open = function (m, u) {
+                  var us = noq(u);
+                  this.addEventListener('loadend', function () { if (this.status === 0 || this.status >= 400) elog('xhr ' + this.status + ' ' + us); });
+                  return xo.apply(this, arguments);
+                };
+                var gum0 = navigator.mediaDevices && navigator.mediaDevices.getUserMedia;
+                if (gum0) {
+                  navigator.mediaDevices.getUserMedia = function (c) {
+                    var pr = gum0.apply(this, arguments);
+                    pr.catch(function (err) { elog('getUserMedia FAIL ' + err.name + ' audio=' + !!(c && c.audio) + ' video=' + !!(c && c.video)); });
+                    return pr;
+                  };
+                }
+              } catch (e2) {}
               window.addEventListener('error', function (e) {
                 elog(where + ' error ' + (e.message || '') + ' @' + noq(e.filename) + ':' + e.lineno);
               }, true);

@@ -1994,13 +1994,13 @@ jobs:
 
                         private int seenLive = 0;
                         private final java.util.regex.Pattern LIVE_URL = java.util.regex.Pattern.compile(
-                            "hydra|ml-player|ecdn|mediastream|streaming-container|livemessages|teamsevents|live-stream|generate-local|peer5|provision-tenant|/v2/worker/|calling-broadcast|broadcast",
+                            "hydra|ml-player|\\.ecdn\\.teams|sdk\\.ecdn|mediastream|streaming-container|livemessages|teamsevents|live-stream|generate-local|peer5|provision-tenant|calling-broadcast|services-live|/v2/worker/precompiled-(webrtc|web-worker-)",
                             java.util.regex.Pattern.CASE_INSENSITIVE);
 
                         @Override
                         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                             try {
-                                if (DIAG_LOG && seenLive < 400) {
+                                if (DIAG_LOG && seenLive < 500) {
                                     String u = stripQuery(request.getUrl().toString());
                                     if (LIVE_URL.matcher(u).find()) {
                                         seenLive++;

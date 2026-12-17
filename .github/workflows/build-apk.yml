@@ -715,7 +715,7 @@ jobs:
             } catch (e) {}
 
             // Event diagnostics (TEMPORARY, for finding out why Teams live events / town halls do not start)
-            var EVT_DIAG = false;
+            var EVT_DIAG = true;
             if (EVT_DIAG) try {
               var where = (IS_TOP ? 'top ' : 'frame ') + location.host;
               var elog = function (m) { post({ type: 'log', msg: ('[evt] ' + m).slice(0, 320) }); };
@@ -755,7 +755,8 @@ jobs:
               }, true);
               window.addEventListener('unhandledrejection', function (e) {
                 var r = e.reason;
-                elog(where + ' rejection ' + (r && r.message ? (r.name + ': ' + r.message) : r));
+                var st = (r && r.stack) ? String(r.stack).split('\n').slice(1, 4).map(function (x) { return x.trim().replace(/\?.*?(:\d+:\d+)/, '$1').slice(0, 90); }).join(' <- ') : '';
+                elog(where + ' rejection ' + (r && r.message ? (r.name + ': ' + r.message) : r) + (st ? ' | ' + st : ''));
               });
               document.addEventListener('error', function (e) {
                 var t = e.target;
@@ -781,6 +782,37 @@ jobs:
                 };
               }
               if (!window.MediaSource) elog(where + ' no MediaSource');
+              try {
+                var probe = function (obj, name, label) {
+                  if (!obj || typeof obj[name] !== 'function') return;
+                  var o0 = obj[name];
+                  obj[name] = function () {
+                    elog(where + ' call ' + label);
+                    var pr = o0.apply(this, arguments);
+                    if (pr && pr.then) pr.then(function () { elog(where + ' ok ' + label); }, function (err) { elog(where + ' FAIL ' + label + ' ' + (err && err.name) + ': ' + (err && err.message)); });
+                    return pr;
+                  };
+                };
+                probe(navigator.wakeLock, 'request', 'wakeLock.request');
+                probe(Document.prototype, 'requestStorageAccess', 'requestStorageAccess');
+                probe(Document.prototype, 'hasStorageAccess', 'hasStorageAccess');
+                probe(Element.prototype, 'requestFullscreen', 'requestFullscreen');
+                probe(HTMLVideoElement.prototype, 'requestPictureInPicture', 'requestPictureInPicture');
+                probe(HTMLMediaElement.prototype, 'play', 'media.play');
+                probe(window.Notification, 'requestPermission', 'Notification.requestPermission');
+                probe(navigator.mediaDevices, 'getDisplayMedia', 'getDisplayMedia');
+                probe(navigator.clipboard, 'writeText', 'clipboard.writeText');
+                probe(navigator.mediaSession, 'setActionHandler', 'mediaSession.setActionHandler');
+              } catch (e3) {}
+              if (IS_TOP) setInterval(function () {
+                try {
+                  var fr = [].slice.call(document.querySelectorAll('iframe,video')).map(function (n) {
+                    return n.tagName.toLowerCase() + ':' + noq(n.src || n.currentSrc).slice(0, 80) + (n.tagName === 'VIDEO' ? '[rs=' + n.readyState + ' paused=' + n.paused + ' err=' + (n.error && n.error.code) + ']' : '');
+                  });
+                  var sig = fr.join('|');
+                  if (sig !== window.__frSig) { window.__frSig = sig; elog('elements ' + sig); }
+                } catch (e) {}
+              }, 3000);
               var f0 = window.fetch;
               if (typeof f0 === 'function') {
                 window.fetch = function () {
@@ -794,7 +826,7 @@ jobs:
             } catch (e) {}
 
             // Diagnostic log lines for the app's "Share log" (heartbeat + media events). Set to false to turn off.
-            var DIAG_LOG = false;
+            var DIAG_LOG = true;
             if (DIAG_LOG) try {
               var dlog = function (m) { post({ type: 'log', msg: String(m) }); };
               var realState = function () {
@@ -1241,7 +1273,7 @@ jobs:
             // ---- Diagnostic log (for finding out why call audio drops) --------------------------------------------------
             // Records app / audio / screen events in memory while you use the app. Tap "Share log" in the app's notification
             // Set DIAG_LOG to true to collect a diagnostic log (shared from the notification again after re-adding the action).
-            static final boolean DIAG_LOG = false;
+            static final boolean DIAG_LOG = true;
             static final boolean NO_MEDIA = false; // TEST BUILD: no camera / mic / sound support
             private static final java.util.ArrayDeque<String> DIAG = new java.util.ArrayDeque<>();
 
@@ -1690,6 +1722,7 @@ jobs:
                             boolean redirect = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && request.isRedirect();
                             trail((redirect ? "redirect " : "navigate ") + (request.isForMainFrame() ? "" : "(subframe) ")
                                 + stripQuery(request.getUrl().toString()));
+                            diag("nav " + (request.isForMainFrame() ? "main " : "frame ") + stripQuery(request.getUrl().toString()));
                             if (!request.isForMainFrame()) return false; // never block or hand over frames (the live event player runs in one)
                             noteMeetingUrl(request.getUrl().toString());
                             // Links in invitations/mails are often wrapped in Safe Links: open the real target (in the app if it is Microsoft)

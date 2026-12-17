@@ -1409,6 +1409,11 @@ jobs:
                                 if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) needCamera = true;
                                 if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) needMic = true;
                             }
+                            if (!needCamera && !needMic) {
+                                // Not a camera / microphone request, e.g. protected media (DRM) used by Teams live events and town halls
+                                request.grant(request.getResources());
+                                return;
+                            }
                             boolean ok = (!needCamera || has(Manifest.permission.CAMERA))
                                     && (!needMic || has(Manifest.permission.RECORD_AUDIO));
                             if (ok) {

@@ -920,6 +920,16 @@ jobs:
                   w.addEventListener('error', function (e) { elog(tag + ' error ' + (e.message || '') + ' @' + noq(e.filename) + ':' + e.lineno); }, true);
                 } catch (e) { elog('hook frame failed ' + tag + ' ' + e); }
               };
+              if (IS_TOP && !window.__scMsg) {
+                window.__scMsg = true;
+                var msum = function (d) { try { if (typeof d === 'string') return 'str' + d.length + ':' + d.slice(0, 50).replace(/[A-Za-z0-9+\/_-]{24,}/g, '<x>'); var k = Object.keys(d || {}).slice(0, 8).join(','); return 'obj{' + k + '}' + (d && d.type ? ' type=' + String(d.type).slice(0, 40) : '') + (d && d.command ? ' cmd=' + String(d.command).slice(0, 40) : '') + (d && d.name ? ' name=' + String(d.name).slice(0, 40) : ''); } catch (e) { return '?'; } };
+                var mc2 = 0;
+                window.addEventListener('message', function (e) {
+                  if (mc2++ > 60) return;
+                  var fromFrame = false; try { fromFrame = !!document.querySelector('iframe[src*="streaming-container"]') && e.source === document.querySelector('iframe[src*="streaming-container"]').contentWindow; } catch (x) {}
+                  if (fromFrame || mc2 < 25) elog('msg from=' + (fromFrame ? 'STREAM-FRAME' : noq(e.origin).slice(0, 40)) + ' ' + msum(e.data));
+                }, true);
+              }
               var scanFrames = function () {
                 try {
                   [].slice.call(document.querySelectorAll('iframe')).forEach(function (f, i) {
@@ -927,6 +937,27 @@ jobs:
                     var w = null;
                     try { w = f.contentWindow; w.document; } catch (cross) { if (!f.__seen) { f.__seen = true; elog('cross-origin ' + tag); } return; }
                     hookWin(w, tag);
+                    if (/streaming-container/.test(f.src || '') && !f.__watch) {
+                      f.__watch = true;
+                      var n = 0, lastSig = '', dumped = false;
+                      var iv = setInterval(function () {
+                        n++;
+                        try {
+                          var w2 = f.contentWindow, d2 = w2.document;
+                          hookWin(w2, tag);
+                          var sw2 = w2.navigator && w2.navigator.serviceWorker;
+                          var sig = noq(w2.location.href) + ' rs=' + d2.readyState + ' sw=' + (sw2 ? ('y ctrl=' + !!sw2.controller) : 'n') + ' scripts=' + d2.scripts.length + ' body=' + (d2.body ? d2.body.children.length : -1);
+                          if (sig !== lastSig) { lastSig = sig; elog('sc ' + (n * 0.25).toFixed(2) + 's ' + sig); }
+                          if (!dumped && d2.readyState === 'complete') {
+                            dumped = true;
+                            elog('sc html ' + d2.documentElement.outerHTML.replace(/\s+/g, ' ').replace(/[A-Za-z0-9+\/_-]{40,}/g, '<x>').slice(0, 700));
+                            if (sw2 && sw2.getRegistrations) sw2.getRegistrations().then(function (r) { elog('sc swRegs ' + r.length + ' ' + r.map(function (x) { return noq(x.scope) + ' active=' + !!x.active; }).join(',')); }, function (e) { elog('sc swRegs FAIL ' + e); });
+                            if (sw2 && sw2.ready) { var t0 = Date.now(); sw2.ready.then(function () { elog('sc sw.ready after ' + (Date.now() - t0) + 'ms'); }); }
+                          }
+                        } catch (e) { elog('sc probe err ' + e); }
+                        if (n > 240) clearInterval(iv);
+                      }, 250);
+                    }
                   });
                 } catch (e) {}
               };

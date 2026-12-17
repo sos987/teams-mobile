@@ -91,7 +91,7 @@ jobs:
           // Teams' service worker fails on reload in WebView on some devices (first load works, every later load ends in
           // net::ERR_FAILED). Hide service workers from the page and unregister existing ones so Teams loads from the network.
           // Set to false to turn this off again.
-          var DISABLE_SERVICE_WORKER = true;
+          var DISABLE_SERVICE_WORKER = false;
           if (DISABLE_SERVICE_WORKER) {
             try {
               if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {

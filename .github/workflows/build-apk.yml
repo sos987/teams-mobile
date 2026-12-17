@@ -642,6 +642,56 @@ jobs:
               setInterval(resumeRemote, 1500);
             } catch (e) {}
 
+            // Event diagnostics (TEMPORARY, for finding out why Teams live events / town halls do not start)
+            var EVT_DIAG = true;
+            if (EVT_DIAG) try {
+              var where = (IS_TOP ? 'top ' : 'frame ') + location.host;
+              var elog = function (m) { post({ type: 'log', msg: ('[evt] ' + m).slice(0, 320) }); };
+              var noq = function (u) { return String(u || '').split('?')[0].split('#')[0]; };
+              elog(where + ' page start');
+              window.addEventListener('error', function (e) {
+                elog(where + ' error ' + (e.message || '') + ' @' + noq(e.filename) + ':' + e.lineno);
+              }, true);
+              window.addEventListener('unhandledrejection', function (e) {
+                var r = e.reason;
+                elog(where + ' rejection ' + (r && r.message ? (r.name + ': ' + r.message) : r));
+              });
+              document.addEventListener('error', function (e) {
+                var t = e.target;
+                if (t && (t.tagName === 'VIDEO' || t.tagName === 'AUDIO')) {
+                  elog(where + ' media error code=' + (t.error && t.error.code) + ' ' + (t.error && t.error.message) + ' src=' + noq(t.currentSrc));
+                }
+              }, true);
+              if (navigator.requestMediaKeySystemAccess) {
+                var rk = navigator.requestMediaKeySystemAccess.bind(navigator);
+                navigator.requestMediaKeySystemAccess = function (ks, cfg) {
+                  elog(where + ' EME request ' + ks);
+                  var pr = rk(ks, cfg);
+                  pr.then(function () { elog(where + ' EME ok ' + ks); }, function (err) { elog(where + ' EME FAIL ' + ks + ' ' + err); });
+                  return pr;
+                };
+              }
+              if (window.MediaSource && MediaSource.isTypeSupported) {
+                var its = MediaSource.isTypeSupported.bind(MediaSource);
+                MediaSource.isTypeSupported = function (t) {
+                  var r = its(t);
+                  if (!r) elog(where + ' MSE unsupported ' + t);
+                  return r;
+                };
+              }
+              if (!window.MediaSource) elog(where + ' no MediaSource');
+              var f0 = window.fetch;
+              if (typeof f0 === 'function') {
+                window.fetch = function () {
+                  var u = arguments[0];
+                  var us = noq(u && u.url ? u.url : u);
+                  var pr = f0.apply(this, arguments);
+                  pr.then(function (r) { if (!r.ok) elog('fetch ' + r.status + ' ' + us); }, function (err) { elog('fetch FAIL ' + us + ' ' + err); });
+                  return pr;
+                };
+              }
+            } catch (e) {}
+
             // Diagnostic log lines for the app's "Share log" (heartbeat + media events). Set to false to turn off.
             var DIAG_LOG = false;
             if (DIAG_LOG) try {
@@ -968,11 +1018,16 @@ jobs:
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
                 PendingIntent quit = PendingIntent.getActivity(this, 1, quitIntent,
                     immutableFlag() | PendingIntent.FLAG_UPDATE_CURRENT);
+                Intent shareIntent = new Intent(this, MainActivity.class).setAction(ACTION_SHARE_LOG)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                PendingIntent share = PendingIntent.getActivity(this, 2, shareIntent,
+                    immutableFlag() | PendingIntent.FLAG_UPDATE_CURRENT);
                 return new NotificationCompat.Builder(this, CHANNEL_BACKGROUND)
                     .setSmallIcon(inCall ? android.R.drawable.stat_sys_phone_call : android.R.drawable.stat_notify_chat)
                     .setContentTitle(inCall ? "Teams call in progress" : "Teams is running")
                     .setContentText(inCall ? "Tap to return to the call" : "Keeping your session alive for messages and calls")
                     .setContentIntent(open)
+                    .addAction(0, "Share log", share)
                     .addAction(0, "Quit", quit)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
@@ -1085,7 +1140,7 @@ jobs:
             // ---- Diagnostic log (for finding out why call audio drops) --------------------------------------------------
             // Records app / audio / screen events in memory while you use the app. Tap "Share log" in the app's notification
             // Set DIAG_LOG to true to collect a diagnostic log (shared from the notification again after re-adding the action).
-            static final boolean DIAG_LOG = false;
+            static final boolean DIAG_LOG = true;
             private static final java.util.ArrayDeque<String> DIAG = new java.util.ArrayDeque<>();
 
             static void diag(String line) {
@@ -1405,6 +1460,7 @@ jobs:
                         public void onPermissionRequest(final PermissionRequest request) {
                             // WebView calls this on the UI thread already
                             boolean needCamera = false, needMic = false;
+                            diag("permission request " + java.util.Arrays.toString(request.getResources()) + " from " + stripQuery(String.valueOf(request.getOrigin())));
                             for (String r : request.getResources()) {
                                 if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) needCamera = true;
                                 if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(r)) needMic = true;
@@ -1423,6 +1479,15 @@ jobs:
                             } else {
                                 super.onPermissionRequest(request); // Capacitor's own prompt flow
                             }
+                        }
+
+                        @Override
+                        public boolean onConsoleMessage(android.webkit.ConsoleMessage m) {
+                            if (m.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
+                                String msg = String.valueOf(m.message());
+                                diag("console: " + (msg.length() > 260 ? msg.substring(0, 260) : msg) + " @" + stripQuery(String.valueOf(m.sourceId())) + ":" + m.lineNumber());
+                            }
+                            return super.onConsoleMessage(m);
                         }
 
                         @Override
@@ -1553,11 +1618,15 @@ jobs:
                                 showErrorPage(view, "Page could not be loaded", detail);
                                 return;
                             }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                diag("load error " + error.getErrorCode() + " " + error.getDescription() + " " + stripQuery(request.getUrl().toString()));
+                            }
                             super.onReceivedError(view, request, error);
                         }
 
                         @Override
                         public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+                            diag("http " + errorResponse.getStatusCode() + " " + (request.isForMainFrame() ? "main " : "") + stripQuery(request.getUrl().toString()));
                             if (request.isForMainFrame()) {
                                 trail("HTTP " + errorResponse.getStatusCode() + " " + stripQuery(request.getUrl().toString()));
                             }

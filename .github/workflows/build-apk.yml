@@ -92,7 +92,7 @@ jobs:
           // Teams' service worker fails on reload in WebView on some devices (first load works, every later load ends in
           // net::ERR_FAILED). Hide service workers from the page and unregister existing ones so Teams loads from the network.
           // Set to false to turn this off again.
-          var DISABLE_SERVICE_WORKER = false; // TEST: let Teams use its service worker (live events may need it)
+          var DISABLE_SERVICE_WORKER = true;
           if (DISABLE_SERVICE_WORKER) {
             try {
               if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
@@ -236,8 +236,8 @@ jobs:
           if (!NATIVE_UACH) try {
             var uaMatch = /Chrome\/(\d+)/.exec(navigator.userAgent);
             var major = uaMatch ? uaMatch[1] : '157'; // follow the real WebView version, never hardcode
-            var brands = [{ brand: 'Chromium', version: major }, { brand: 'Microsoft Edge', version: major }, { brand: 'Not A(Brand)', version: '99' }];
-            var full = [{ brand: 'Chromium', version: major + '.0.0.0' }, { brand: 'Microsoft Edge', version: major + '.0.0.0' }, { brand: 'Not A(Brand)', version: '99.0.0.0' }];
+            var brands = [{ brand: 'Chromium', version: major }, { brand: 'Google Chrome', version: major }, { brand: 'Not A(Brand)', version: '99' }];
+            var full = [{ brand: 'Chromium', version: major + '.0.0.0' }, { brand: 'Google Chrome', version: major + '.0.0.0' }, { brand: 'Not A(Brand)', version: '99.0.0.0' }];
             var uad = {
               brands: brands, mobile: false, platform: 'Linux',
               getHighEntropyValues: function () {
@@ -715,7 +715,7 @@ jobs:
             } catch (e) {}
 
             // Event diagnostics (TEMPORARY, for finding out why Teams live events / town halls do not start)
-            var EVT_DIAG = true;
+            var EVT_DIAG = false;
             if (EVT_DIAG) try {
               var where = (IS_TOP ? 'top ' : 'frame ') + location.host;
               var elog = function (m) { post({ type: 'log', msg: ('[evt] ' + m).slice(0, 320) }); };
@@ -880,7 +880,7 @@ jobs:
             } catch (e) {}
 
             // Diagnostic log lines for the app's "Share log" (heartbeat + media events). Set to false to turn off.
-            var DIAG_LOG = true;
+            var DIAG_LOG = false;
             if (DIAG_LOG) try {
               var dlog = function (m) { post({ type: 'log', msg: String(m) }); };
               var realState = function () {
@@ -1327,7 +1327,7 @@ jobs:
             // ---- Diagnostic log (for finding out why call audio drops) --------------------------------------------------
             // Records app / audio / screen events in memory while you use the app. Tap "Share log" in the app's notification
             // Set DIAG_LOG to true to collect a diagnostic log (shared from the notification again after re-adding the action).
-            static final boolean DIAG_LOG = true;
+            static final boolean DIAG_LOG = false;
             static final boolean NO_MEDIA = false; // TEST BUILD: no camera / mic / sound support
             private static final java.util.ArrayDeque<String> DIAG = new java.util.ArrayDeque<>();
 
@@ -1804,21 +1804,6 @@ jobs:
 
                         @Override
                         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && request.isForMainFrame()
-                                    && error.getErrorCode() == -1 && !swRecovered) {
-                                // Teams' service worker can break page loads after the first start: wipe the web storage
-                                // (service workers, caches; the sign-in cookies stay) and load the start page once more
-                                swRecovered = true;
-                                diag("main frame ERR_FAILED, clearing service workers and web storage, retrying");
-                                try {
-                                    android.webkit.WebStorage.getInstance().deleteAllData();
-                                    view.clearCache(true);
-                                } catch (Throwable ignored) {
-                                    // best effort
-                                }
-                                view.loadUrl(START_URL);
-                                return;
-                            }
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && request.isForMainFrame()) {
                                 String detail = "Code " + error.getErrorCode() + ": " + error.getDescription()
                                     + "\nURL: " + stripQuery(request.getUrl().toString());
@@ -1864,7 +1849,6 @@ jobs:
             // The desktop user-agent must carry the SAME Chrome major version as the WebView that is actually installed.
             // WebView auto-updates (every ~2 weeks now), so a hardcoded version goes stale and servers can reject the mismatch.
             private static final String START_URL = "https://teams.cloud.microsoft";
-            private volatile boolean swRecovered = false;
 
             private String chromeMajor() {
                 try {
@@ -1878,7 +1862,7 @@ jobs:
 
             private String buildDesktopUserAgent() {
                 // Same identity as Edge in desktop mode (the live events play there): Chrome token plus the Edg token
-                return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chromeMajor() + ".0.0.0 Safari/537.36 Edg/" + chromeMajor() + ".0.0.0";
+                return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" + chromeMajor() + ".0.0.0 Safari/537.36";
             }
 
             private boolean nativeHintsApplied = false;
@@ -1893,7 +1877,7 @@ jobs:
                     UserAgentMetadata cur = WebSettingsCompat.getUserAgentMetadata(wv.getSettings());
                     List<UserAgentMetadata.BrandVersion> brands = new ArrayList<>();
                     for (UserAgentMetadata.BrandVersion b : cur.getBrandVersionList()) {
-                        String name = "Android WebView".equals(b.getBrand()) ? "Microsoft Edge" : b.getBrand();
+                        String name = "Android WebView".equals(b.getBrand()) ? "Google Chrome" : b.getBrand();
                         brands.add(new UserAgentMetadata.BrandVersion.Builder()
                             .setBrand(name)
                             .setMajorVersion(b.getMajorVersion())

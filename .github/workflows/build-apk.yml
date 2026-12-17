@@ -1992,6 +1992,25 @@ jobs:
                             return super.shouldOverrideUrlLoading(view, request);
                         }
 
+                        private int seenLive = 0;
+                        private final java.util.regex.Pattern LIVE_URL = java.util.regex.Pattern.compile(
+                            "hydra|ml-player|ecdn|mediastream|streaming-container|livemessages|teamsevents|live-stream|generate-local|peer5|provision-tenant|/v2/worker/|calling-broadcast|broadcast",
+                            java.util.regex.Pattern.CASE_INSENSITIVE);
+
+                        @Override
+                        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                            try {
+                                if (DIAG_LOG && seenLive < 400) {
+                                    String u = stripQuery(request.getUrl().toString());
+                                    if (LIVE_URL.matcher(u).find()) {
+                                        seenLive++;
+                                        diag("req " + request.getMethod() + (request.isForMainFrame() ? " main " : " ") + (u.length() > 170 ? u.substring(0, 170) : u));
+                                    }
+                                }
+                            } catch (Throwable ignored) {}
+                            return super.shouldInterceptRequest(view, request);
+                        }
+
                         @Override
                         public void onPageStarted(WebView view, String url, Bitmap favicon) {
                             trail("started " + stripQuery(url));

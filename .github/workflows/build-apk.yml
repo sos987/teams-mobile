@@ -318,7 +318,7 @@ jobs:
           // Xiaomi's audio layer mutes the whole app when one of its audio tracks has carried only silence for 60 s while the
           // app is in the background. Teams keeps several silent AudioContexts open, so every context gets an inaudible tone
           // (about -54 dB, 20 Hz, below what a phone speaker can reproduce) to keep its track from being "all zeros".
-          var KEEP_AUDIO_NONZERO = true;
+          var KEEP_AUDIO_NONZERO = false; // TEST BUILD: audio hooks off (live-event hypothesis)
           if (KEEP_AUDIO_NONZERO) try {
             ['AudioContext', 'webkitAudioContext'].forEach(function (name) {
               var AC0 = window[name];

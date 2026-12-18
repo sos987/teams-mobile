@@ -994,9 +994,16 @@ jobs:
                       try {
                         fetch(f.src + (f.src.indexOf('?') >= 0 ? '&' : '?') + 'dbg=1', { credentials: 'include' }).then(function (r) {
                           var hs = []; r.headers.forEach(function (v, k) { hs.push(k + ': ' + String(v).replace(/\s+/g, ' ')); });
-                          var all = hs.join(' ## ');
-                          elog('sc fetch status=' + r.status + ' len=' + all.length);
-                          for (var i = 0; i < all.length && i < 3000; i += 230) elog('sc hdr ' + all.slice(i, i + 230));
+                          elog('sc fetch status=' + r.status);
+                          r.headers.forEach(function (v, k) {
+                            if (/^content-security-policy/i.test(k)) {
+                              var names = String(v).split(';').map(function (d) { d = d.trim(); var sp = d.indexOf(' '); return sp < 0 ? d : d.slice(0, sp) + '(' + (d.length - sp) + ')'; });
+                              var line = k + ' dirs: ' + names.join(' ');
+                              for (var i = 0; i < line.length; i += 230) elog('sc csp ' + line.slice(i, i + 230));
+                              var sb = /(?:^|;)\s*sandbox[^;]*/i.exec(String(v)); if (sb) elog('sc csp SANDBOX: ' + sb[0].trim());
+                              var fa = /(?:^|;)\s*frame-ancestors[^;]*/i.exec(String(v)); if (fa) elog('sc csp FRAME-ANCESTORS: ' + fa[0].trim().slice(0, 200));
+                            } else elog('sc hdr ' + k + ': ' + String(v).replace(/\s+/g, ' ').slice(0, 200));
+                          });
                           return r.text();
                         }).then(function (t) {
                           var b = t.replace(/\s+/g, ' ');
@@ -1037,6 +1044,31 @@ jobs:
                 setInterval(scanFrames, 400);
                 // the top page's own WebRTC / device calls too
                 hookWin(window, 'top');
+              }
+              if (IS_TOP) {
+                // Experiment: the live-event player frame does not need a sandbox; take it off before it navigates.
+                try {
+                  var saOrig = Element.prototype.setAttribute;
+                  Element.prototype.setAttribute = function (n, v) {
+                    try { if (this.tagName === 'IFRAME' && String(n).toLowerCase() === 'sandbox' && /streaming-container|broadcast-live-stream/.test((this.id || '') + (this.getAttribute('src') || ''))) { elog('SC sandbox attr dropped'); return; } } catch (x) {}
+                    return saOrig.apply(this, arguments);
+                  };
+                } catch (e) {}
+                // Menus/flyouts that Teams positions partly off the left/right edge are nudged back into view.
+                try {
+                  setInterval(function () {
+                    var W = window.innerWidth;
+                    [].slice.call(document.querySelectorAll('.fui-MenuPopover,.fui-PopoverSurface,[role=menu]')).forEach(function (el) {
+                      var r = el.getBoundingClientRect();
+                      if (r.width < 20 || r.height < 20 || r.width > W) return;
+                      var dx = 0;
+                      if (r.left < 0) dx = -r.left; else if (r.right > W) dx = W - r.right;
+                      if (!dx) return;
+                      var cur = parseFloat((el.style.translate || '0').split(' ')[0]) || 0;
+                      el.style.translate = (cur + dx) + 'px 0px';
+                    });
+                  }, 300);
+                } catch (e) {}
               }
               if (IS_TOP) setInterval(function () {
                 try {
@@ -2064,7 +2096,13 @@ jobs:
                             diag("stripped header " + k + ": " + h.getValue());
                             continue;
                         }
-                        out.put(k, android.text.TextUtils.join(", ", h.getValue()));
+                        String hv = android.text.TextUtils.join(", ", h.getValue());
+                        if (stripIsolationHeaders && lk.startsWith("content-security-policy") && hv.toLowerCase(java.util.Locale.US).contains("sandbox")) {
+                            String nv = hv.replaceAll("(?i)(^|;)\\s*sandbox[^;]*", "$1");
+                            diag("stripped CSP sandbox directive from " + k);
+                            hv = nv;
+                        }
+                        out.put(k, hv);
                     }
                     String ct = c.getContentType();
                     String mime = "application/octet-stream";

@@ -838,7 +838,25 @@ jobs:
                 var rmOrig = Element.prototype.remove;
                 Element.prototype.remove = function () { if (holdsSc(this)) { elog('SC remove() <' + (this.tagName || '?') + ' cls=' + String(this.className || '').slice(0, 60) + '> keep=' + KEEP_SC + ' ' + scStk()); if (KEEP_SC) return; } return rmOrig.apply(this, arguments); };
                 var apOrig = Node.prototype.appendChild;
-                var scInline = function (c) { try { if (isSc(c) && !c.hasAttribute('srcdoc')) { c.setAttribute('srcdoc', '<!doctype html><html><head><meta name="robots" content="noindex"><meta name="viewport" content="width=device-width"><style>html{height:100%}body{height:100%;margin:0;overflow:hidden}.live-stream-container{height:100%;width:100%;display:flex;flex:1;flex-direction:column;position:relative}</style></head><body><div class="live-stream-container"></div></body></html>'); elog('SC player frame given inline srcdoc'); } } catch (x) { elog('SC srcdoc fail ' + x); } };
+                var ttPols = [], ttCreate = null, ttOwn = null;
+                try {
+                  var ttf = window.trustedTypes;
+                  if (ttf && ttf.createPolicy) {
+                    ttCreate = ttf.createPolicy.bind(ttf);
+                    ttf.createPolicy = function (name, rules) { var p = ttCreate(name, rules); try { ttPols.push({ name: name, p: p }); elog('TT policy ' + name); } catch (x) {} return p; };
+                  }
+                } catch (x) {}
+                var scTrusted = function (h) {
+                  if (!window.trustedTypes) return h;
+                  try { if (!ttOwn && ttCreate) ttOwn = ttCreate('sc-inline', { createHTML: function (x) { return x; } }); } catch (e) { elog('TT own policy refused: ' + String(e).slice(0, 80)); }
+                  if (ttOwn) return ttOwn.createHTML(h);
+                  for (var k = 0; k < ttPols.length; k++) {
+                    try { var r = ttPols[k].p.createHTML(h); if (r && String(r).indexOf('live-stream-container') >= 0) { elog('TT using policy ' + ttPols[k].name); return r; } } catch (e) {}
+                  }
+                  elog('TT no usable policy among ' + ttPols.map(function (z) { return z.name; }).join(','));
+                  return h;
+                };
+                var scInline = function (c) { try { if (isSc(c) && !c.hasAttribute('srcdoc')) { c.setAttribute('srcdoc', scTrusted('<!doctype html><html><head><meta name="robots" content="noindex"><meta name="viewport" content="width=device-width"><style>html{height:100%}body{height:100%;margin:0;overflow:hidden}.live-stream-container{height:100%;width:100%;display:flex;flex:1;flex-direction:column;position:relative}</style></head><body><div class="live-stream-container"></div></body></html>')); elog('SC player frame given inline srcdoc'); } } catch (x) { elog('SC srcdoc fail ' + x); } };
                 Node.prototype.appendChild = function (c) { scInline(c); if (isSc(c)) elog('SC appendChild ' + scStk()); return apOrig.apply(this, arguments); };
                 var inOrig = Node.prototype.insertBefore;
                 Node.prototype.insertBefore = function (c) { scInline(c); if (isSc(c)) elog('SC insertBefore ' + scStk()); return inOrig.apply(this, arguments); };

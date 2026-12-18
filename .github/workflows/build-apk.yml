@@ -652,7 +652,7 @@ jobs:
                 chromeBtn.style.display = show ? 'block' : 'none';
               } catch (e) {}
             };
-            var autoChromeDone = true; // diagnostic build: no automatic Chrome hand-off
+            var autoChromeDone = true; // live events play inside the app now; no automatic Chrome hand-off
             var checkLiveEventError = function () {
               try {
                 if (autoChromeDone || !document.body) return;

@@ -829,7 +829,7 @@ jobs:
                 }
               } catch (e2) {}
               if (IS_TOP) try {
-                var KEEP_SC = true;
+                var KEEP_SC = false;
                 var isSc = function (n) { try { return !!n && n.tagName === 'IFRAME' && /streaming-container/.test(n.getAttribute('src') || n.src || ''); } catch (x) { return false; } };
                 var holdsSc = function (n) { try { return isSc(n) || (!!n && n.nodeType === 1 && !!n.querySelector && !!n.querySelector('iframe[src*="streaming-container"]')); } catch (x) { return false; } };
                 var scStk = function () { try { return String(new Error().stack).split('\n').slice(2, 8).map(function (x) { return x.trim().replace(/\?.*?(:\d+:\d+)/, '$1').slice(0, 110); }).join(' <- '); } catch (x) { return '?'; } };
@@ -993,10 +993,16 @@ jobs:
                       try { f.addEventListener('load', function () { elog('sc load event'); }); } catch (x) {}
                       try {
                         fetch(f.src + (f.src.indexOf('?') >= 0 ? '&' : '?') + 'dbg=1', { credentials: 'include' }).then(function (r) {
-                          var hs = []; r.headers.forEach(function (v, k) { if (/policy|opener|embedder|resource|frame|sandbox|content-type|origin/i.test(k)) hs.push(k + ': ' + String(v).replace(/\s+/g, ' ').slice(0, 110)); });
-                          elog('sc fetch ' + r.status + ' ' + hs.join(' ; '));
+                          var hs = []; r.headers.forEach(function (v, k) { hs.push(k + ': ' + String(v).replace(/\s+/g, ' ')); });
+                          var all = hs.join(' ## ');
+                          elog('sc fetch status=' + r.status + ' len=' + all.length);
+                          for (var i = 0; i < all.length && i < 3000; i += 230) elog('sc hdr ' + all.slice(i, i + 230));
                           return r.text();
-                        }).then(function (t) { elog('sc body(' + t.length + ') ' + t.replace(/\s+/g, ' ').replace(/[A-Za-z0-9+\/_=-]{30,}/g, '<x>').slice(0, 500)); }).catch(function (e) { elog('sc fetch FAIL ' + e); });
+                        }).then(function (t) {
+                          var b = t.replace(/\s+/g, ' ');
+                          elog('sc body len=' + t.length);
+                          for (var i = 0; i < b.length && i < 1500; i += 230) elog('sc body ' + b.slice(i, i + 230));
+                        }).catch(function (e) { elog('sc fetch FAIL ' + e); });
                       } catch (x) {}
                     }
                     var w = null;

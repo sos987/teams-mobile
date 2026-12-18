@@ -499,7 +499,7 @@ jobs:
               var els = document.querySelectorAll('audio,video');
               for (var i = 0; i < els.length; i++) {
                 var el = els[i];
-                if (el.srcObject && typeof el.srcObject.getTracks === 'function' && !el.paused && !el.ended) return true;
+                if (el.srcObject && typeof el.srcObject.getTracks === 'function' && !el.paused && !el.ended && el.srcObject.getTracks().some(function (t) { return t.readyState === 'live'; })) return true;
               }
               return false;
             };
@@ -679,7 +679,6 @@ jobs:
               }
               showRouteBtn(callActive);
               showMicBtn(callActive);
-              showChromeBtn(callActive);
               if (callActive) checkLiveEventError();
             }, 2000);
 

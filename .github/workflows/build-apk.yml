@@ -869,10 +869,21 @@ jobs:
                         var okDef = false;
                         try { w.trustedTypes.createPolicy('default', { createHTML: function (x) { return x; }, createScript: function (x) { return x; }, createScriptURL: function (x) { return x; } }); okDef = true; elog('SCF default policy created in frame'); } catch (e) { elog('SCF default policy refused: ' + String(e).slice(0, 120)); }
                         if (okDef) return;
+                        var pn = ''; try { var sn = document.querySelector('script[nonce]'); pn = (sn && sn.nonce) || ''; } catch (e) {}
+                        try { w.__webpack_nonce__ = pn; } catch (e) {}
+                        elog('SCF parent nonce len=' + pn.length);
+                        var convLogged = {};
                         var conv = function (kind, v) {
                           if (typeof v !== 'string') return v;
-                          for (var k = 0; k < ttPols.length; k++) { try { var r = ttPols[k].p[kind](v); if (r != null) return r; } catch (e) {} }
+                          var first = null, firstName = '';
+                          for (var k = 0; k < ttPols.length; k++) {
+                            try { var r = ttPols[k].p[kind](v); if (r != null) { if (String(r) === v) { if (!convLogged[kind + 'id']) { convLogged[kind + 'id'] = 1; elog('SCF conv ' + kind + ' identity via ' + ttPols[k].name); } return r; } if (!first) { first = r; firstName = ttPols[k].name; } } } catch (e) {}
+                          }
+                          if (first) { if (!convLogged[kind + 'ch']) { convLogged[kind + 'ch'] = 1; elog('SCF conv ' + kind + ' CHANGED via ' + firstName + ' len ' + v.length + '->' + String(first).length); } return first; }
                           return v;
+                        };
+                        var fixNonce = function (h) {
+                          try { if (!pn || typeof h !== 'string') return h; return h.replace(/\bnonce=(["'])[^"']*\1/g, 'nonce="' + pn + '"').replace(/<script(?![^>]*\bnonce=)/gi, '<script nonce="' + pn + '"'); } catch (e) { return h; }
                         };
                         var logged = {};
                         var wrapSet = function (proto, prop, kind) {
@@ -893,7 +904,13 @@ jobs:
                         wrapSet(w.HTMLScriptElement.prototype, 'textContent', 'createScript');
                         wrapSet(w.HTMLScriptElement.prototype, 'innerText', 'createScript');
                         wrapSet(w.HTMLScriptElement.prototype, 'src', 'createScriptURL');
-                        wrapSet(w.HTMLIFrameElement.prototype, 'srcdoc', 'createHTML');
+                        try {
+                          var dsd = Object.getOwnPropertyDescriptor(w.HTMLIFrameElement.prototype, 'srcdoc');
+                          Object.defineProperty(w.HTMLIFrameElement.prototype, 'srcdoc', { configurable: true, enumerable: dsd.enumerable, get: dsd.get, set: function (v) {
+                            var o = v; try { if (typeof v === 'string') { elog('SCF srcdoc len=' + v.length); elog('SCF srcdoc A ' + v.replace(/\s+/g, ' ').slice(0, 290)); elog('SCF srcdoc B ' + v.replace(/\s+/g, ' ').slice(290, 580)); v = fixNonce(v); } } catch (e) {}
+                            return dsd.set.call(this, conv('createHTML', v));
+                          } });
+                        } catch (e) { elog('SCF srcdoc wrap err ' + e); }
                         wrapFn(w.Element.prototype, 'insertAdjacentHTML', 1, 'createHTML');
                         wrapFn(w.Document.prototype, 'write', 0, 'createHTML');
                         wrapFn(w.Document.prototype, 'writeln', 0, 'createHTML');

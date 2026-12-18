@@ -1050,6 +1050,14 @@ jobs:
                 try {
                   var saOrig = Element.prototype.setAttribute;
                   Element.prototype.setAttribute = function (n, v) {
+                    try {
+                      if (this.tagName === 'IFRAME' && String(n).toLowerCase() === 'src' && /streaming-container\.html/.test(String(v)) && !this.hasAttribute('srcdoc')) {
+                        // The player page is an empty shell that Teams fills from the outside, which needs same-origin access. In this
+                        // WebView the real page ends up cross-origin, so give Teams an equivalent inline (same-origin) document instead.
+                        saOrig.call(this, 'srcdoc', '<!doctype html><html><head><meta name="robots" content="noindex"><meta name="viewport" content="width=device-width"><style>html{height:100%}body{height:100%;margin:0;overflow:hidden}.live-stream-container{height:100%;width:100%;display:flex;flex:1;flex-direction:column;position:relative}</style></head><body><div class="live-stream-container"></div></body></html>');
+                        elog('SC player frame given inline srcdoc');
+                      }
+                    } catch (x) {}
                     try { if (this.tagName === 'IFRAME' && String(n).toLowerCase() === 'sandbox' && /streaming-container|broadcast-live-stream/.test((this.id || '') + (this.getAttribute('src') || ''))) { elog('SC sandbox attr dropped'); return; } } catch (x) {}
                     return saOrig.apply(this, arguments);
                   };

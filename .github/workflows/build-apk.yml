@@ -856,7 +856,55 @@ jobs:
                   elog('TT no usable policy among ' + ttPols.map(function (z) { return z.name; }).join(','));
                   return h;
                 };
-                var scInline = function (c) { try { if (isSc(c) && !c.hasAttribute('srcdoc')) { c.setAttribute('srcdoc', scTrusted('<!doctype html><html><head><meta name="robots" content="noindex"><meta name="viewport" content="width=device-width"><style>html{height:100%}body{height:100%;margin:0;overflow:hidden}.live-stream-container{height:100%;width:100%;display:flex;flex:1;flex-direction:column;position:relative}</style></head><body><div class="live-stream-container"></div></body></html>')); elog('SC player frame given inline srcdoc'); } } catch (x) { elog('SC srcdoc fail ' + x); } };
+                var scPatchFrame = function (c) {
+                  try {
+                    var seen = null, n = 0;
+                    var iv = setInterval(function () {
+                      try {
+                        n++; if (n > 600) { clearInterval(iv); return; }
+                        var w = c.contentWindow; if (!w) return;
+                        var d = w.document; if (!d || String(w.location.href) !== 'about:srcdoc' || d.readyState === 'uninitialized') return;
+                        if (seen === w) return; seen = w;
+                        elog('SCF frame realm ready n=' + n + ' tt=' + !!w.trustedTypes + ' def=' + (w.trustedTypes && String(w.trustedTypes.defaultPolicy)));
+                        var okDef = false;
+                        try { w.trustedTypes.createPolicy('default', { createHTML: function (x) { return x; }, createScript: function (x) { return x; }, createScriptURL: function (x) { return x; } }); okDef = true; elog('SCF default policy created in frame'); } catch (e) { elog('SCF default policy refused: ' + String(e).slice(0, 120)); }
+                        if (okDef) return;
+                        var conv = function (kind, v) {
+                          if (typeof v !== 'string') return v;
+                          for (var k = 0; k < ttPols.length; k++) { try { var r = ttPols[k].p[kind](v); if (r != null) return r; } catch (e) {} }
+                          return v;
+                        };
+                        var logged = {};
+                        var wrapSet = function (proto, prop, kind) {
+                          try {
+                            var ds = Object.getOwnPropertyDescriptor(proto, prop); if (!ds || !ds.set) return;
+                            Object.defineProperty(proto, prop, { configurable: true, enumerable: ds.enumerable, get: ds.get, set: function (v) { if (!logged[prop]) { logged[prop] = 1; elog('SCF sink set ' + prop + ' ' + String(v).slice(0, 80) + ' ' + scStk()); } try { return ds.set.call(this, conv(kind, v)); } catch (e) { elog('SCF sink ' + prop + ' failed ' + String(e).slice(0, 100)); throw e; } } });
+                          } catch (e) {}
+                        };
+                        var wrapFn = function (proto, name, idx, kind) {
+                          try {
+                            var f = proto[name]; if (typeof f !== 'function') return;
+                            proto[name] = function () { var a = Array.prototype.slice.call(arguments); if (!logged[name]) { logged[name] = 1; elog('SCF sink call ' + name + ' ' + String(a[idx]).slice(0, 80) + ' ' + scStk()); } a[idx] = conv(kind, a[idx]); return f.apply(this, a); };
+                          } catch (e) {}
+                        };
+                        wrapSet(w.Element.prototype, 'innerHTML', 'createHTML');
+                        wrapSet(w.Element.prototype, 'outerHTML', 'createHTML');
+                        wrapSet(w.HTMLScriptElement.prototype, 'text', 'createScript');
+                        wrapSet(w.HTMLScriptElement.prototype, 'textContent', 'createScript');
+                        wrapSet(w.HTMLScriptElement.prototype, 'innerText', 'createScript');
+                        wrapSet(w.HTMLScriptElement.prototype, 'src', 'createScriptURL');
+                        wrapSet(w.HTMLIFrameElement.prototype, 'srcdoc', 'createHTML');
+                        wrapFn(w.Element.prototype, 'insertAdjacentHTML', 1, 'createHTML');
+                        wrapFn(w.Document.prototype, 'write', 0, 'createHTML');
+                        wrapFn(w.Document.prototype, 'writeln', 0, 'createHTML');
+                        wrapFn(w.Range.prototype, 'createContextualFragment', 0, 'createHTML');
+                        wrapFn(w.DOMParser.prototype, 'parseFromString', 0, 'createHTML');
+                        elog('SCF sinks patched, policies=' + ttPols.map(function (z) { return z.name; }).join(','));
+                      } catch (e) { elog('SCF poll err ' + String(e).slice(0, 100)); }
+                    }, 5);
+                  } catch (x) { elog('SCF err ' + x); }
+                };
+                var scInline = function (c) { try { if (isSc(c) && !c.hasAttribute('srcdoc')) { c.setAttribute('srcdoc', scTrusted('<!doctype html><html><head><meta name="robots" content="noindex"><meta name="viewport" content="width=device-width"><style>html{height:100%}body{height:100%;margin:0;overflow:hidden}.live-stream-container{height:100%;width:100%;display:flex;flex:1;flex-direction:column;position:relative}</style></head><body><div class="live-stream-container"></div></body></html>')); elog('SC player frame given inline srcdoc'); scPatchFrame(c); } } catch (x) { elog('SC srcdoc fail ' + x); } };
                 Node.prototype.appendChild = function (c) { scInline(c); if (isSc(c)) elog('SC appendChild ' + scStk()); return apOrig.apply(this, arguments); };
                 var inOrig = Node.prototype.insertBefore;
                 Node.prototype.insertBefore = function (c) { scInline(c); if (isSc(c)) elog('SC insertBefore ' + scStk()); return inOrig.apply(this, arguments); };

@@ -838,9 +838,10 @@ jobs:
                 var rmOrig = Element.prototype.remove;
                 Element.prototype.remove = function () { if (holdsSc(this)) { elog('SC remove() <' + (this.tagName || '?') + ' cls=' + String(this.className || '').slice(0, 60) + '> keep=' + KEEP_SC + ' ' + scStk()); if (KEEP_SC) return; } return rmOrig.apply(this, arguments); };
                 var apOrig = Node.prototype.appendChild;
-                Node.prototype.appendChild = function (c) { if (isSc(c)) elog('SC appendChild ' + scStk()); return apOrig.apply(this, arguments); };
+                var scInline = function (c) { try { if (isSc(c) && !c.hasAttribute('srcdoc')) { c.setAttribute('srcdoc', '<!doctype html><html><head><meta name="robots" content="noindex"><meta name="viewport" content="width=device-width"><style>html{height:100%}body{height:100%;margin:0;overflow:hidden}.live-stream-container{height:100%;width:100%;display:flex;flex:1;flex-direction:column;position:relative}</style></head><body><div class="live-stream-container"></div></body></html>'); elog('SC player frame given inline srcdoc'); } } catch (x) { elog('SC srcdoc fail ' + x); } };
+                Node.prototype.appendChild = function (c) { scInline(c); if (isSc(c)) elog('SC appendChild ' + scStk()); return apOrig.apply(this, arguments); };
                 var inOrig = Node.prototype.insertBefore;
-                Node.prototype.insertBefore = function (c) { if (isSc(c)) elog('SC insertBefore ' + scStk()); return inOrig.apply(this, arguments); };
+                Node.prototype.insertBefore = function (c) { scInline(c); if (isSc(c)) elog('SC insertBefore ' + scStk()); return inOrig.apply(this, arguments); };
                 new MutationObserver(function (ms) {
                   ms.forEach(function (m) {
                     [].forEach.call(m.removedNodes, function (n) {
